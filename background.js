@@ -18,10 +18,12 @@ if (typeof importScripts !== 'undefined') {
       'detectors/file-extract.js',
       'detectors/regex.js',
       'detectors/llm.js',
+      'detectors/inbound-elicitation.js',
       'engine/preprocess.js',
       'engine/risk-score.js',
       'engine/policy.js',
       'engine/explain.js',
+      'engine/anonymizer.js',
       'storage/audit.js'
     );
   } catch (err) {
@@ -37,10 +39,12 @@ if (typeof importScripts !== 'undefined') {
     require('./detectors/file-extract.js');
     Object.assign(globalThis, require('./detectors/regex.js'));
     Object.assign(globalThis, require('./detectors/llm.js'));
+    Object.assign(globalThis, require('./detectors/inbound-elicitation.js'));
     Object.assign(globalThis, require('./engine/preprocess.js'));
     Object.assign(globalThis, require('./engine/risk-score.js'));
     Object.assign(globalThis, require('./engine/policy.js'));
     Object.assign(globalThis, require('./engine/explain.js'));
+    Object.assign(globalThis, require('./engine/anonymizer.js'));
     Object.assign(globalThis, require('./storage/audit.js'));
   } catch (err) {}
 }
@@ -76,6 +80,9 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onInstalle
         console.log('[AI Governance] Service worker installed & policy storage initialized.');
         if (typeof clearFileHashCache === 'function') {
           clearFileHashCache().catch(() => {});
+        }
+        if (typeof pruneExpiredConversationSessions === 'function') {
+          pruneExpiredConversationSessions(14).catch(() => {});
         }
       });
     });
@@ -182,6 +189,38 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
     return true;
   }
 
+  if (message.type === 'ANALYZE_INBOUND_RESPONSE') {
+    handleAnalyzeInboundResponse(message.payload)
+      .then(response => sendResponse({ success: true, data: response }))
+      .catch(err => {
+        console.error('[AI Governance] Error processing inbound elicitation check:', err);
+        sendResponse({ success: false, error: err.message });
+      });
+    return true;
+  }
+
+  if (message.type === 'LOG_CONVERSATION_TURN') {
+    if (typeof logConversationTurn === 'function') {
+      logConversationTurn(message.payload || {})
+        .then(id => sendResponse({ success: true, data: { id } }))
+        .catch(err => sendResponse({ success: false, error: err.message }));
+    } else {
+      sendResponse({ success: true, data: { id: null } });
+    }
+    return true;
+  }
+
+  if (message.type === 'GET_CONVERSATION_TURNS') {
+    if (typeof getConversationTurns === 'function') {
+      getConversationTurns(message.limit || 100)
+        .then(turns => sendResponse({ success: true, data: turns }))
+        .catch(err => sendResponse({ success: false, error: err.message }));
+    } else {
+      sendResponse({ success: true, data: [] });
+    }
+    return true;
+  }
+
   if (message.type === 'GET_AUDIT_LOGS') {
     getAuditRecords(message.limit || 100)
       .then(logs => sendResponse({ success: true, data: logs }))
@@ -281,6 +320,18 @@ async function handleAnalyzePrompt(payload) {
     latencyMs: totalLatencyMs
   });
 
+  if (typeof logConversationTurn === 'function') {
+    await logConversationTurn({
+      sessionId: payload.sessionId || `${destinationDomain}:active`,
+      timestamp: new Date().toISOString(),
+      destinationDomain,
+      direction: 'outbound',
+      inboundElicitation: false,
+      outboundAction: policyResult.action,
+      snippet: (promptText || '').slice(0, 120)
+    }).catch(() => {});
+  }
+
   // FIX: Return redactedText back to content.js
   return {
     action: policyResult.action,
@@ -293,6 +344,65 @@ async function handleAnalyzePrompt(payload) {
     fixedFloorTriggered: policyResult.fixedFloorTriggered,
     latencyMs: totalLatencyMs
   };
+}
+
+/**
+ * Evaluates a completed inbound AI assistant response for PII elicitation / data harvesting.
+ * Records compliance advisories in local IndexedDB (ConversationSessions + AuditLogs).
+ *
+ * @param {Object} payload
+ * @param {string} payload.responseText Completed AI response text
+ * @param {string} [payload.destinationDomain='unknown'] Source AI domain
+ * @param {string} [payload.sessionId='default-session'] Thread/session identifier
+ * @returns {Promise<Object>}
+ */
+async function handleAnalyzeInboundResponse(payload) {
+  const { responseText = '', destinationDomain = 'unknown', sessionId = `${destinationDomain}:active` } = payload || {};
+  const settings = await getExtensionSettings();
+
+  const result = (typeof analyzeInboundResponse === 'function')
+    ? await analyzeInboundResponse(responseText, { enableSecondaryLLM: settings.enableLLM !== false })
+    : { isEliciting: false, categories: [], matchedTriggers: [], warning: '', llmValidated: false, latencyMs: 0 };
+
+  if (result.isEliciting) {
+    const timestamp = new Date().toISOString();
+
+    if (typeof logConversationTurn === 'function') {
+      await logConversationTurn({
+        sessionId,
+        timestamp,
+        destinationDomain,
+        direction: 'inbound',
+        inboundElicitation: true,
+        elicitationCategories: result.categories,
+        outboundAction: null,
+        warning: result.warning,
+        snippet: responseText.slice(0, 180)
+      });
+    }
+
+    if (typeof logAuditRecord === 'function') {
+      await logAuditRecord({
+        timestamp,
+        promptText: `[INBOUND REVERSE-DLP] Assistant requested: ${result.categories.join(', ')}`,
+        destinationDomain,
+        userRole: settings.userRole || 'engineering',
+        riskScore: 80,
+        decision: 'warn',
+        explanation: result.warning,
+        reasons: (result.matchedTriggers || []).map(t => ({
+          type: 'inbound_elicitation',
+          category: t.category,
+          description: t.label
+        })),
+        categories: result.categories,
+        sourceType: 'inbound_elicitation',
+        latencyMs: result.latencyMs || 0
+      });
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -854,6 +964,7 @@ async function handleAnalyzeBatchFiles(payload) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     handleAnalyzePrompt,
+    handleAnalyzeInboundResponse,
     handleAnalyzeFile,
     handleAnalyzeBatchFiles,
     handleAnalyzeImageText,

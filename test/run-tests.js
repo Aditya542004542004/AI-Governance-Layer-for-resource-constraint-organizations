@@ -9,6 +9,7 @@ const { runAllRegexTests } = require('./test-regex.js');
 const { testFixedFloorBypassProtection } = require('./test-policy-floor.js');
 const { runAllFileGovernanceTests } = require('./test-file-governance.js');
 const { testEmbeddedSecretSignalPreservation } = require('./test-signal-dilution.js');
+const { runAllBidirectionalTests } = require('./test-bidirectional.js');
 
 async function main() {
   console.log('===============================================================');
@@ -20,6 +21,7 @@ async function main() {
     testFixedFloorBypassProtection();
     testEmbeddedSecretSignalPreservation();
     await runAllFileGovernanceTests();
+    await runAllBidirectionalTests();
 
     console.log('===============================================================');
     console.log('  SUCCESS: ALL UNIT TESTS PASSED (0 FAILURES, 100% SUCCESS)    ');

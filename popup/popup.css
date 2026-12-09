@@ -435,6 +435,7 @@ input:checked + .slider:before {
 
 .audit-badge.allow { background: rgba(16, 185, 129, 0.2); color: var(--accent-green); }
 .audit-badge.redact { background: rgba(245, 158, 11, 0.2); color: var(--accent-amber); }
+.audit-badge.warn { background: rgba(245, 158, 11, 0.25); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); }
 .audit-badge.block { background: rgba(239, 68, 68, 0.2); color: var(--accent-rose); }
 
 .audit-time {

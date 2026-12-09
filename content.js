@@ -161,7 +161,8 @@
 
       if (!replaced) {
         try {
-          element.innerHTML = `<p>${escapeHtml(newValue)}</p>`;
+          const lines = String(newValue).split(/\r?\n/);
+          element.innerHTML = lines.map(line => `<p>${line ? escapeHtml(line) : '<br>'}</p>`).join('');
         } catch (_) {
           element.textContent = newValue;
         }
@@ -238,7 +239,7 @@
       }) : { score: regexMatches.length > 0 ? 85 : 0 };
 
       const policyResult = typeof evaluatePolicy === 'function' ? evaluatePolicy({
-        regexMatches, llmResult, riskAnalysis, customPolicyConfig: { blockThreshold: 75, redactThreshold: 45 }
+        promptText, regexMatches, llmResult, riskAnalysis, customPolicyConfig: { blockThreshold: 75, redactThreshold: 45 }
       }) : { action: regexMatches.length > 0 ? 'block' : 'allow', riskScore: riskAnalysis.score, reasons: [] };
 
       const explanation = typeof generateExplanation === 'function' ? generateExplanation(policyResult) : 'Governance decision applied.';
@@ -258,7 +259,8 @@
           explanation: explanation,
           reasons: policyResult.reasons || [],
           regexMatches: regexMatches,
-          llmResult: llmResult
+          llmResult: llmResult,
+          redactedText: policyResult.redactedText
         }
       });
     } else if (message.type === 'ANALYZE_FILE' || message.type === 'ANALYZE_BATCH_FILES') {
@@ -327,6 +329,36 @@
           sourceType: 'image_ocr'
         }
       });
+    } else if (message.type === 'ANALYZE_INBOUND_RESPONSE') {
+      const { responseText = '', destinationDomain = 'unknown', sessionId = 'default-session' } = message.payload || {};
+      const inboundResult = (typeof analyzeInboundResponse === 'function')
+        ? await analyzeInboundResponse(responseText)
+        : (typeof detectInboundElicitationSync === 'function')
+          ? detectInboundElicitationSync(responseText)
+          : { isEliciting: false, categories: [], matchedTriggers: [], warning: '' };
+
+      if (inboundResult.isEliciting && typeof logConversationTurn === 'function') {
+        await logConversationTurn({
+          sessionId,
+          timestamp: new Date().toISOString(),
+          destinationDomain,
+          direction: 'inbound',
+          inboundElicitation: true,
+          elicitationCategories: inboundResult.categories || [],
+          warning: inboundResult.warning || '',
+          snippet: responseText.slice(0, 180)
+        }).catch(() => {});
+      }
+
+      callback({
+        success: true,
+        data: inboundResult
+      });
+    } else if (message.type === 'LOG_CONVERSATION_TURN') {
+      if (typeof logConversationTurn === 'function') {
+        await logConversationTurn(message.payload || {}).catch(() => {});
+      }
+      callback({ success: true, data: {} });
     }
   }
 
@@ -1199,12 +1231,46 @@
 
         const data = response.data;
 
+        const handleSyntheticReplace = () => {
+          const anonResult = (typeof generateSyntheticReplacement === 'function')
+            ? generateSyntheticReplacement(promptText, data.regexMatches || [], data.llmResult || {})
+            : null;
+          const syntheticText = (anonResult && anonResult.syntheticText)
+            ? anonResult.syntheticText
+            : redactSensitiveText(promptText, data.regexMatches);
+          const replacedCount = anonResult ? anonResult.replacementsCount : (data.regexMatches || []).length;
+
+          const activeInput = (inputEl && document.contains(inputEl)) ? inputEl : findPromptInput();
+          setInputValue(activeInput, syntheticText);
+
+          showStatusChip(`✓ Synthetic dummy tokens applied (${replacedCount || 1} replaced) — Sending...`);
+          setTimeout(removeStatusChip, 2400);
+
+          safeSendMessage({
+            type: 'LOG_CONVERSATION_TURN',
+            payload: {
+              sessionId: getActiveSessionId(),
+              destinationDomain: window.location.hostname,
+              direction: 'outbound',
+              inboundElicitation: false,
+              outboundAction: 'synthetic_replace',
+              snippet: syntheticText.slice(0, 140)
+            }
+          }, () => {});
+
+          setTimeout(() => {
+            dispatchOriginalSubmission(activeInput);
+          }, 150);
+        };
+
         if (data.action === 'block') {
           showGovernanceModal({
             action: 'block',
             riskScore: data.riskScore,
             explanation: data.explanation,
             reasons: data.reasons,
+            regexMatches: data.regexMatches,
+            onReplaceWithSynthetic: handleSyntheticReplace,
             onDismiss: () => {
               // Simply focus input area for user to edit. Do NOT submit.
               if (inputEl && typeof inputEl.focus === 'function') inputEl.focus();
@@ -1217,6 +1283,7 @@
             explanation: data.explanation,
             reasons: data.reasons,
             regexMatches: data.regexMatches,
+            onReplaceWithSynthetic: handleSyntheticReplace,
             onRedactAndResend: () => {
               const textToSubmit = data.redactedText || redactSensitiveText(promptText, data.regexMatches);
               setInputValue(inputEl, textToSubmit);
@@ -1252,15 +1319,25 @@
   function dispatchOriginalSubmission(inputEl) {
     isBypassingInterception = true;
 
-    const sendBtn = findSendButton();
-    if (sendBtn) {
-      sendBtn.click();
-    } else if (inputEl) {
-      const enterEvent = new KeyboardEvent('keydown', {
-        key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
-        bubbles: true, cancelable: true
-      });
-      inputEl.dispatchEvent(enterEvent);
+    const triggerSend = () => {
+      const sendBtn = findSendButton();
+      if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
+        sendBtn.click();
+        return true;
+      }
+      return false;
+    };
+
+    if (!triggerSend()) {
+      setTimeout(() => {
+        if (!triggerSend() && inputEl) {
+          const enterEvent = new KeyboardEvent('keydown', {
+            key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+            bubbles: true, cancelable: true
+          });
+          inputEl.dispatchEvent(enterEvent);
+        }
+      }, 100);
     }
 
     setTimeout(() => {
@@ -1293,7 +1370,7 @@
     if (existing) existing.remove();
   }
 
-  function showGovernanceModal({ action, fileName, riskScore, explanation, reasons, regexMatches, onRedactAndResend, onDismiss }) {
+  function showGovernanceModal({ action, fileName, riskScore, explanation, reasons, regexMatches, onRedactAndResend, onReplaceWithSynthetic, onDismiss }) {
     const existing = document.getElementById('ai-gov-modal-root');
     if (existing) existing.remove();
 
@@ -1347,6 +1424,11 @@
             <span class="ai-gov-risk-score ${riskScore >= 75 ? 'high' : 'medium'}">${riskScore} / 100</span>
           </div>
           <p>${escapeHtml(explanation)}</p>
+          ${!fileName && onReplaceWithSynthetic ? `
+            <div style="background: rgba(99, 102, 241, 0.12); border-left: 3px solid #6366f1; padding: 8px 12px; border-radius: 4px; font-size: 12px; color: #c7d2fe; margin-bottom: 12px;">
+              🛡️ <strong>Synthetic Privacy Shield:</strong> Substitute real secrets &amp; identifiers with structure-preserving dummy tokens so the AI can answer your query without exposing sensitive data.
+            </div>
+          ` : ''}
           ${reasons && reasons.length > 0 ? `
             <strong style="color: #f8fafc; font-size: 13px;">Detected Policy Triggers:</strong>
             <ul class="ai-gov-reasons-list">
@@ -1355,6 +1437,9 @@
           ` : ''}
         </div>
         <div class="ai-gov-modal-footer">
+          ${!fileName && onReplaceWithSynthetic ? `
+            <button id="ai-gov-btn-synthetic" class="ai-gov-btn ai-gov-btn-synthetic">Replace with Synthetic Dummy &amp; Resend</button>
+          ` : ''}
           ${!isBlock && onRedactAndResend ? `
             <button id="ai-gov-btn-redact" class="ai-gov-btn ai-gov-btn-primary">${primaryButtonText}</button>
           ` : ''}
@@ -1370,6 +1455,14 @@
       if (onDismiss) onDismiss();
     });
 
+    const syntheticBtn = document.getElementById('ai-gov-btn-synthetic');
+    if (syntheticBtn && onReplaceWithSynthetic) {
+      syntheticBtn.addEventListener('click', () => {
+        overlay.remove();
+        onReplaceWithSynthetic();
+      });
+    }
+
     const redactBtn = document.getElementById('ai-gov-btn-redact');
     if (redactBtn && onRedactAndResend) {
       redactBtn.addEventListener('click', () => {
@@ -1384,7 +1477,241 @@
     return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  // Attach all submission and file upload listeners
+  // ==========================================
+  // INBOUND STREAM LIFECYCLE MONITOR (REVERSE DLP)
+  // ==========================================
+
+  function getActiveSessionId() {
+    return `${window.location.hostname}${window.location.pathname || '/'}`;
+  }
+
+  function isElementVisible(el) {
+    if (!el || !document.contains(el)) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  /**
+   * Detects whether the host AI interface is currently actively streaming a response.
+   * Scans strictly for generation-stop controls without touching message DOM text.
+   */
+  function isPlatformStreaming() {
+    const hostname = window.location.hostname;
+    let stopCandidates = [];
+
+    if (hostname.includes('chatgpt.com') || hostname.includes('openai.com')) {
+      stopCandidates = Array.from(document.querySelectorAll(
+        'button[data-testid="stop-button"], button[aria-label*="Stop generating"], button[aria-label*="Stop streaming"]'
+      ));
+    } else if (hostname.includes('gemini.google.com')) {
+      stopCandidates = Array.from(document.querySelectorAll(
+        'button.stop-button, button[aria-label*="Stop response"], button[aria-label*="Stop generating"], [data-test-id="stop-button"]'
+      ));
+      const stopIcons = document.querySelectorAll('mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"]');
+      stopIcons.forEach(ic => {
+        const btn = ic.closest('button');
+        if (btn) stopCandidates.push(btn);
+      });
+    } else if (hostname.includes('claude.ai')) {
+      stopCandidates = Array.from(document.querySelectorAll(
+        'button[data-testid="stop-button"], button[aria-label*="Stop response"], button[aria-label*="Stop generating"], [data-is-streaming="true"]'
+      ));
+    }
+
+    return stopCandidates.some(el => isElementVisible(el));
+  }
+
+  /**
+   * Returns ordered DOM elements corresponding to assistant response turns on the active host.
+   */
+  function getAssistantMessageNodes() {
+    const hostname = window.location.hostname;
+
+    if (hostname.includes('chatgpt.com') || hostname.includes('openai.com')) {
+      return Array.from(document.querySelectorAll('[data-message-author-role="assistant"]'));
+    }
+    if (hostname.includes('gemini.google.com')) {
+      return Array.from(document.querySelectorAll('model-response'));
+    }
+    if (hostname.includes('claude.ai')) {
+      const explicit = Array.from(document.querySelectorAll('[data-testid="assistant-message"]'));
+      if (explicit.length > 0) return explicit;
+      return Array.from(document.querySelectorAll('.font-claude-response, .font-claude-message'));
+    }
+    return [];
+  }
+
+  /**
+   * Resolves the visual container inside an assistant turn where the compliance banner should be prepended.
+   */
+  function resolveBannerHostContainer(messageNode) {
+    if (!messageNode) return null;
+    const hostname = window.location.hostname;
+    if (hostname.includes('gemini.google.com')) {
+      return messageNode.querySelector('message-content')
+        || messageNode.querySelector('.model-response-text')
+        || messageNode.querySelector('.response-container-content')
+        || messageNode;
+    }
+    return messageNode.querySelector('.markdown') || messageNode;
+  }
+
+  function extractAssistantMessageText(messageNode) {
+    if (!messageNode) return '';
+    const contentRoot = resolveBannerHostContainer(messageNode) || messageNode;
+    const clone = contentRoot.cloneNode(true);
+    clone.querySelectorAll('.ai-gov-inbound-banner, button, svg').forEach(el => el.remove());
+    return (clone.innerText || clone.textContent || '').trim();
+  }
+
+  /**
+   * Prepends a non-intrusive amber DPDP/GDPR compliance advisory banner above an eliciting AI response.
+   */
+  function injectInboundComplianceBanner(messageNode, analysisResult) {
+    if (!messageNode || !analysisResult || !analysisResult.isEliciting) return;
+    const container = resolveBannerHostContainer(messageNode) || messageNode;
+    if (!container || container.querySelector('.ai-gov-inbound-banner')) return;
+
+    const categoryLabels = {
+      statutory_id: 'Statutory ID',
+      financial_auth: 'Banking / Auth Credential',
+      health_records: 'Health Record (PHI)'
+    };
+
+    const tagsHtml = (analysisResult.categories || []).map(cat => {
+      const label = categoryLabels[cat] || cat;
+      return `<span class="ai-gov-inbound-tag">${escapeHtml(label)}</span>`;
+    }).join('');
+
+    const banner = document.createElement('div');
+    banner.className = 'ai-gov-inbound-banner';
+    banner.setAttribute('role', 'alert');
+    banner.innerHTML = `
+      <div class="ai-gov-inbound-icon">⚠</div>
+      <div class="ai-gov-inbound-content">
+        <div class="ai-gov-inbound-header">
+          <span class="ai-gov-inbound-title">Inbound PII Elicitation Advisory</span>
+          <span class="ai-gov-inbound-tags">${tagsHtml}</span>
+        </div>
+        <p class="ai-gov-inbound-text">${escapeHtml(analysisResult.warning)}</p>
+      </div>
+      <button type="button" class="ai-gov-inbound-dismiss" title="Dismiss advisory" aria-label="Dismiss advisory">&times;</button>
+    `;
+
+    const dismissBtn = banner.querySelector('.ai-gov-inbound-dismiss');
+    if (dismissBtn) {
+      dismissBtn.addEventListener('click', () => banner.remove());
+    }
+
+    container.insertBefore(banner, container.firstChild);
+  }
+
+  function evaluateCompletedAssistantTurn(messageNode) {
+    if (!messageNode || !document.contains(messageNode)) return;
+    if (messageNode.dataset.aiGovInboundScanned === 'true') return;
+
+    const responseText = extractAssistantMessageText(messageNode);
+    if (!responseText || responseText.length < 10) return;
+
+    messageNode.dataset.aiGovInboundScanned = 'true';
+
+    safeSendMessage(
+      {
+        type: 'ANALYZE_INBOUND_RESPONSE',
+        payload: {
+          responseText,
+          destinationDomain: window.location.hostname,
+          sessionId: getActiveSessionId()
+        }
+      },
+      (response) => {
+        if (!response || !response.success || !response.data) return;
+        if (response.data.isEliciting) {
+          injectInboundComplianceBanner(messageNode, response.data);
+        }
+      }
+    );
+  }
+
+  /**
+   * Low-overhead periodic monitor (450ms) implementing Stream-End Debouncing.
+   * Zero analysis runs during active token streaming. Scans exclusively upon stream completion.
+   */
+  function startInboundStreamMonitor() {
+    let wasStreaming = false;
+    let settleTimer = null;
+    let lastCandidateNode = null;
+    let lastCandidateLen = 0;
+    let stableTicks = 0;
+
+    // Mark pre-existing historical turns on initial page boot so old chats are untouched unless new responses stream in
+    const initialNodes = getAssistantMessageNodes();
+    initialNodes.forEach(node => {
+      const txt = extractAssistantMessageText(node);
+      if (txt.length > 0) {
+        node.dataset.aiGovInboundScanned = 'true';
+      }
+    });
+
+    setInterval(() => {
+      try {
+        const currentlyStreaming = isPlatformStreaming();
+
+        if (currentlyStreaming) {
+          wasStreaming = true;
+          stableTicks = 0;
+          if (settleTimer) {
+            clearTimeout(settleTimer);
+            settleTimer = null;
+          }
+          return;
+        }
+
+        // 1. Primary Transition: Active Streaming -> Stream Complete
+        if (wasStreaming && !currentlyStreaming) {
+          wasStreaming = false;
+          if (settleTimer) clearTimeout(settleTimer);
+          settleTimer = setTimeout(() => {
+            settleTimer = null;
+            if (isPlatformStreaming()) return;
+            const nodes = getAssistantMessageNodes();
+            const latestNode = nodes.length > 0 ? nodes[nodes.length - 1] : null;
+            if (latestNode) {
+              evaluateCompletedAssistantTurn(latestNode);
+            }
+          }, 350);
+          return;
+        }
+
+        // 2. Settled-Response Fallback (for ultra-fast responses finishing between 450ms polls)
+        const nodes = getAssistantMessageNodes();
+        const latestNode = nodes.length > 0 ? nodes[nodes.length - 1] : null;
+        if (latestNode && latestNode.dataset.aiGovInboundScanned !== 'true') {
+          const currentLen = extractAssistantMessageText(latestNode).length;
+          if (currentLen >= 10 && latestNode === lastCandidateNode && currentLen === lastCandidateLen) {
+            stableTicks++;
+            if (stableTicks >= 2) {
+              evaluateCompletedAssistantTurn(latestNode);
+              stableTicks = 0;
+            }
+          } else {
+            lastCandidateNode = latestNode;
+            lastCandidateLen = currentLen;
+            stableTicks = 0;
+          }
+        }
+      } catch (err) {
+        console.warn('[AI Governance] Stream lifecycle check warning:', err);
+      }
+    }, 450);
+  }
+
+  // Attach all submission and file upload listeners and inbound stream monitor
   attachInterceptors();
+  startInboundStreamMonitor();
 
 })();

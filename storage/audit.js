@@ -7,9 +7,11 @@
  */
 
 const DB_NAME = 'AIGovernanceDB';
-const DB_VERSION = 3; // Incremented for SHA-256 file deduplication cache store
+const DB_VERSION = 4; // Incremented for bidirectional ConversationSessions store & 14-day lifecycle pruning
 const STORE_NAME = 'AuditLogs';
 const CACHE_STORE_NAME = 'fileHashCache';
+const CONVERSATION_STORE_NAME = 'ConversationSessions';
+const DEFAULT_RETENTION_DAYS = 14;
 
 /**
  * Initializes and upgrades the IndexedDB database instance.
@@ -50,6 +52,30 @@ function initAuditDB() {
       // Non-destructive creation of fileHashCache for SHA-256 deduplication
       if (!db.objectStoreNames.contains(CACHE_STORE_NAME)) {
         db.createObjectStore(CACHE_STORE_NAME, { keyPath: 'hash' });
+      }
+
+      // Non-destructive creation of ConversationSessions for bidirectional turn & elicitation auditing
+      let convStore;
+      if (!db.objectStoreNames.contains(CONVERSATION_STORE_NAME)) {
+        convStore = db.createObjectStore(CONVERSATION_STORE_NAME, { keyPath: 'id', autoIncrement: true });
+      } else {
+        convStore = event.target.transaction.objectStore(CONVERSATION_STORE_NAME);
+      }
+
+      if (!convStore.indexNames.contains('sessionId')) {
+        convStore.createIndex('sessionId', 'sessionId', { unique: false });
+      }
+      if (!convStore.indexNames.contains('timestamp')) {
+        convStore.createIndex('timestamp', 'timestamp', { unique: false });
+      }
+      if (!convStore.indexNames.contains('destinationDomain')) {
+        convStore.createIndex('destinationDomain', 'destinationDomain', { unique: false });
+      }
+      if (!convStore.indexNames.contains('inboundElicitation')) {
+        convStore.createIndex('inboundElicitation', 'inboundElicitation', { unique: false });
+      }
+      if (!convStore.indexNames.contains('outboundAction')) {
+        convStore.createIndex('outboundAction', 'outboundAction', { unique: false });
       }
     };
 
@@ -265,6 +291,152 @@ async function clearFileHashCache() {
   }
 }
 
+/**
+ * Determines whether a stored ISO timestamp is older than the configured retention period.
+ * @param {string} timestampIso
+ * @param {number} [retentionDays=14]
+ * @param {number} [referenceNowMs=Date.now()]
+ * @returns {boolean}
+ */
+function isConversationRecordExpired(timestampIso, retentionDays = DEFAULT_RETENTION_DAYS, referenceNowMs = Date.now()) {
+  if (!timestampIso) return true;
+  const recordTimeMs = Date.parse(timestampIso);
+  if (Number.isNaN(recordTimeMs)) return true;
+  const maxAgeMs = retentionDays * 24 * 60 * 60 * 1000;
+  return (referenceNowMs - recordTimeMs) > maxAgeMs;
+}
+
+/**
+ * Automated cleanup routine purging conversational session logs older than retentionDays (default 14 days).
+ * Prevents unbounded local disk growth on resource-constrained devices.
+ * @param {number} [retentionDays=14]
+ * @returns {Promise<number>} Number of purged entries
+ */
+async function pruneExpiredConversationSessions(retentionDays = DEFAULT_RETENTION_DAYS) {
+  if (typeof indexedDB === 'undefined') {
+    return 0;
+  }
+  try {
+    const db = await initAuditDB();
+    if (!db.objectStoreNames.contains(CONVERSATION_STORE_NAME)) return 0;
+
+    const cutoffIso = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+
+    return new Promise((resolve) => {
+      const transaction = db.transaction([CONVERSATION_STORE_NAME], 'readwrite');
+      const store = transaction.objectStore(CONVERSATION_STORE_NAME);
+      const index = store.index('timestamp');
+      const range = (typeof IDBKeyRange !== 'undefined' && typeof IDBKeyRange.upperBound === 'function')
+        ? IDBKeyRange.upperBound(cutoffIso, true)
+        : null;
+
+      let deletedCount = 0;
+      const cursorReq = index.openCursor(range);
+
+      cursorReq.onsuccess = (event) => {
+        const cursor = event.target.result;
+        if (!cursor) return;
+        const val = cursor.value;
+        if (val && isConversationRecordExpired(val.timestamp, retentionDays)) {
+          cursor.delete();
+          deletedCount++;
+        }
+        cursor.continue();
+      };
+
+      transaction.oncomplete = () => resolve(deletedCount);
+      transaction.onerror = () => resolve(deletedCount);
+    });
+  } catch (err) {
+    console.warn('[AI Governance] pruneExpiredConversationSessions exception:', err);
+    return 0;
+  }
+}
+
+/**
+ * Records a bidirectional conversational turn / compliance warning in local IndexedDB.
+ * Automatically triggers 14-day session pruning.
+ * @param {Object} record
+ * @returns {Promise<number|null>}
+ */
+async function logConversationTurn(record) {
+  if (typeof indexedDB === 'undefined') {
+    return null;
+  }
+  try {
+    const db = await initAuditDB();
+    if (!db.objectStoreNames.contains(CONVERSATION_STORE_NAME)) return null;
+
+    const insertedId = await new Promise((resolve, reject) => {
+      const transaction = db.transaction([CONVERSATION_STORE_NAME], 'readwrite');
+      const store = transaction.objectStore(CONVERSATION_STORE_NAME);
+
+      const entry = {
+        sessionId: record.sessionId || 'default-session',
+        timestamp: record.timestamp || new Date().toISOString(),
+        destinationDomain: record.destinationDomain || 'unknown',
+        direction: record.direction || (record.inboundElicitation ? 'inbound' : 'outbound'),
+        inboundElicitation: Boolean(record.inboundElicitation),
+        elicitationCategories: Array.isArray(record.elicitationCategories) ? record.elicitationCategories : [],
+        outboundAction: record.outboundAction || null,
+        warning: record.warning || '',
+        snippet: record.snippet ? String(record.snippet).slice(0, 220) : ''
+      };
+
+      const request = store.add(entry);
+      request.onsuccess = (event) => resolve(event.target.result);
+      request.onerror = (event) => reject(event.target.error);
+    });
+
+    // Automatically prune entries older than 14 days
+    pruneExpiredConversationSessions(DEFAULT_RETENTION_DAYS).catch(() => {});
+
+    return insertedId;
+  } catch (err) {
+    console.error('[AI Governance] logConversationTurn exception:', err);
+    return null;
+  }
+}
+
+/**
+ * Retrieves conversational audit records sorted by timestamp descending.
+ * @param {number} [limit=100]
+ * @returns {Promise<Array<Object>>}
+ */
+async function getConversationTurns(limit = 100) {
+  if (typeof indexedDB === 'undefined') {
+    return [];
+  }
+  try {
+    const db = await initAuditDB();
+    if (!db.objectStoreNames.contains(CONVERSATION_STORE_NAME)) return [];
+
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction([CONVERSATION_STORE_NAME], 'readonly');
+      const store = transaction.objectStore(CONVERSATION_STORE_NAME);
+      const index = store.index('timestamp');
+
+      const records = [];
+      const cursorRequest = index.openCursor(null, 'prev');
+
+      cursorRequest.onsuccess = (event) => {
+        const cursor = event.target.result;
+        if (cursor && records.length < limit) {
+          records.push(cursor.value);
+          cursor.continue();
+        } else {
+          resolve(records);
+        }
+      };
+
+      cursorRequest.onerror = (event) => reject(event.target.error);
+    });
+  } catch (err) {
+    console.error('[AI Governance] getConversationTurns exception:', err);
+    return [];
+  }
+}
+
 // Support both ES Modules and script environment exports
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -274,7 +446,11 @@ if (typeof module !== 'undefined' && module.exports) {
     clearAuditRecords,
     getFileHashCache,
     saveFileHashCache,
-    clearFileHashCache
+    clearFileHashCache,
+    logConversationTurn,
+    getConversationTurns,
+    pruneExpiredConversationSessions,
+    isConversationRecordExpired
   };
 }
 if (typeof globalThis !== 'undefined') {
@@ -285,6 +461,10 @@ if (typeof globalThis !== 'undefined') {
   globalThis.getFileHashCache = getFileHashCache;
   globalThis.saveFileHashCache = saveFileHashCache;
   globalThis.clearFileHashCache = clearFileHashCache;
+  globalThis.logConversationTurn = logConversationTurn;
+  globalThis.getConversationTurns = getConversationTurns;
+  globalThis.pruneExpiredConversationSessions = pruneExpiredConversationSessions;
+  globalThis.isConversationRecordExpired = isConversationRecordExpired;
 }
 if (typeof self !== 'undefined') {
   self.initAuditDB = initAuditDB;
@@ -294,4 +474,8 @@ if (typeof self !== 'undefined') {
   self.getFileHashCache = getFileHashCache;
   self.saveFileHashCache = saveFileHashCache;
   self.clearFileHashCache = clearFileHashCache;
+  self.logConversationTurn = logConversationTurn;
+  self.getConversationTurns = getConversationTurns;
+  self.pruneExpiredConversationSessions = pruneExpiredConversationSessions;
+  self.isConversationRecordExpired = isConversationRecordExpired;
 }

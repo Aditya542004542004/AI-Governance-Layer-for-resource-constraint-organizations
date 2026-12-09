@@ -35,10 +35,12 @@
         "detectors/file-extract.js",
         "detectors/regex.js",
         "detectors/llm.js",
+        "detectors/inbound-elicitation.js",
         "engine/preprocess.js",
         "engine/risk-score.js",
         "engine/policy.js",
         "engine/explain.js",
+        "engine/anonymizer.js",
         "storage/audit.js",
         "content.js"
       ],
