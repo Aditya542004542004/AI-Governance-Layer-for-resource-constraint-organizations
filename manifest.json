@@ -62,6 +62,8 @@
         "vendor/tesseract/lang-data/*",
         "eval/eval-runner.html",
         "eval/eval-runner.js",
+        "eval/verification-dashboard.html",
+        "eval/verification-dashboard.js",
         "eval/test-set.json"
       ],
       "matches": [

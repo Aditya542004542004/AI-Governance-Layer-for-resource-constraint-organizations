@@ -5,9 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AI Governance Layer — Admin Dashboard</title>
   <link rel="stylesheet" href="popup.css">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 <body>
   <div class="app-container">
@@ -158,10 +155,13 @@
           <h2 class="card-title">Research Evaluation Suite</h2>
           <p class="card-desc">Run on-device evaluation benchmarking against synthetic labeled test datasets to produce precision, recall, F1, and Gemini Nano latency metrics.</p>
           
-          <div class="eval-actions">
+          <div class="eval-actions" style="display:flex; flex-direction:column; gap:10px;">
             <button id="btn-launch-eval" class="btn btn-accent full-width">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
               Launch Evaluation Runner Page
+            </button>
+            <button id="btn-launch-verify" class="btn btn-primary full-width">
+              Launch Interactive Verification Dashboard
             </button>
           </div>
         </div>

@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SentinEdge — Interactive Feature Verification Dashboard</title>
+  <link rel="stylesheet" href="../popup/popup.css">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      width: 100%;
+      min-height: 100vh;
+      margin: 0;
+      padding: 28px 24px 48px;
+      background: #0b1120;
+      color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    }
+    .dash-shell {
+      max-width: 1220px;
+      margin: 0 auto;
+    }
+    .dash-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 22px;
+      padding: 18px 22px;
+      background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+      border: 1px solid #334155;
+      border-radius: 14px;
+    }
+    .dash-title {
+      font-size: 20px;
+      font-weight: 700;
+      color: #f8fafc;
+      margin: 0 0 4px 0;
+    }
+    .dash-sub {
+      font-size: 13px;
+      color: #94a3b8;
+      margin: 0;
+    }
+    .dash-status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .pill-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid #334155;
+      font-size: 12px;
+      font-weight: 600;
+      color: #cbd5e1;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #64748b;
+    }
+    .dot.ok { background: #10b981; box-shadow: 0 0 8px #10b981; }
+    .dot.warn { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
+
+    /* Quick 1-Click Master Strip */
+    .quick-strip {
+      background: #111a2e;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin-bottom: 18px;
+    }
+    .quick-strip-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .quick-strip-title {
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: #38bdf8;
+    }
+    .quick-buttons {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .qbtn {
+      padding: 8px 13px;
+      border-radius: 8px;
+      border: 1px solid #475569;
+      background: #1e293b;
+      color: #f8fafc;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .qbtn:hover {
+      border-color: #6366f1;
+      background: #273449;
+    }
+    .qbtn.primary {
+      background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+      border-color: #6366f1;
+    }
+    .qbtn.accent {
+      background: linear-gradient(135deg, #059669 0%, #10b981 100%);
+      border-color: #10b981;
+    }
+
+    /* 6-Suite Tabs */
+    .suite-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid #334155;
+      padding-bottom: 10px;
+    }
+    .suite-tab {
+      padding: 9px 14px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: #162033;
+      color: #94a3b8;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .suite-tab:hover { color: #f8fafc; background: #1e293b; }
+    .suite-tab.active {
+      background: #1e293b;
+      color: #f8fafc;
+      border-color: #6366f1;
+      box-shadow: 0 2px 10px rgba(99, 102, 241, 0.2);
+    }
+
+    /* Main 2-column Grid */
+    .dash-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.95fr;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .dash-grid { grid-template-columns: 1fr; }
+    }
+
+    .panel-card {
+      background: #131d33;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .panel-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #f8fafc;
+      margin: 0 0 6px 0;
+    }
+    .panel-desc {
+      font-size: 12.5px;
+      color: #94a3b8;
+      margin: 0 0 14px 0;
+      line-height: 1.5;
+    }
+    .suite-pane { display: none; }
+    .suite-pane.active { display: block; }
+
+    .test-case-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .test-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 13px;
+      background: #0f172a;
+      border: 1px solid #263449;
+      border-radius: 9px;
+    }
+    .test-row-info { flex: 1; min-width: 0; }
+    .test-row-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: #f8fafc;
+    }
+    .test-row-meta {
+      font-size: 11.5px;
+      color: #94a3b8;
+      margin-top: 2px;
+    }
+
+    /* Ad-hoc Playground */
+    .adhoc-textarea {
+      width: 100%;
+      min-height: 104px;
+      background: #090e1a;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 10px 12px;
+      color: #f8fafc;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+      resize: vertical;
+      margin-bottom: 10px;
+    }
+    .adhoc-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .file-drop {
+      border: 1.5px dashed #475569;
+      border-radius: 8px;
+      padding: 14px;
+      text-align: center;
+      background: #0f172a;
+      color: #94a3b8;
+      font-size: 12.5px;
+      margin-top: 12px;
+    }
+
+    /* Live Execution Panel */
+    .live-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .metric-box {
+      background: #0f172a;
+      border: 1px solid #263449;
+      border-radius: 9px;
+      padding: 10px 12px;
+    }
+    .metric-label {
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: #94a3b8;
+      margin-bottom: 4px;
+    }
+    .metric-val {
+      font-size: 18px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+    .decision-allow { color: #10b981; }
+    .decision-redact { color: #f59e0b; }
+    .decision-block { color: #f43f5e; }
+    .decision-elicit { color: #fbbf24; }
+
+    .badge-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .cat-pill {
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(99, 102, 241, 0.2);
+      border: 1px solid rgba(99, 102, 241, 0.45);
+      color: #c7d2fe;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .output-pre {
+      background: #090e1a;
+      border: 1px solid #263449;
+      border-radius: 8px;
+      padding: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.8px;
+      color: #38bdf8;
+      max-height: 240px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin: 0;
+    }
+
+    /* Inbound Advisory Banner Preview */
+    .inbound-preview-banner {
+      margin-top: 12px;
+      padding: 11px 13px;
+      border-radius: 9px;
+      border: 1px solid rgba(245, 158, 11, 0.65);
+      border-left: 4px solid #f59e0b;
+      background: rgba(245, 158, 11, 0.08);
+      color: #fef3c7;
+      font-size: 12px;
+      line-height: 1.45;
+      display: none;
+    }
+    .inbound-preview-banner.visible { display: block; }
+
+    /* Matrix Results Log */
+    .matrix-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      margin-top: 10px;
+    }
+    .matrix-table th, .matrix-table td {
+      padding: 8px 10px;
+      border-bottom: 1px solid #263449;
+      text-align: left;
+    }
+    .matrix-table th {
+      background: #0f172a;
+      color: #94a3b8;
+      font-weight: 600;
+    }
+    .pass-pill {
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.2);
+      color: #10b981;
+      font-weight: 700;
+      font-size: 11px;
+    }
+    .fail-pill {
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(244, 63, 94, 0.2);
+      color: #f43f5e;
+      font-weight: 700;
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <div class="dash-shell">
+    <header class="dash-header">
+      <div>
+        <h1 class="dash-title">SentinEdge — Comprehensive Verification Dashboard</h1>
+        <p class="dash-sub">100% On-Device Diagnostic Console across Syntactic, Semantic, Multimodal OCR, Synthetic Anonymizer, Reverse-DLP &amp; Storage Lifecycles</p>
+      </div>
+      <div class="dash-status-bar">
+        <div class="pill-status"><span id="dot-bg" class="dot"></span><span id="status-bg">Background SW: Checking...</span></div>
+        <div class="pill-status"><span id="dot-llm" class="dot"></span><span id="status-llm">Gemini Nano: Checking...</span></div>
+      </div>
+    </header>
+
+    <!-- One-Click Featured Tests -->
+    <section class="quick-strip">
+      <div class="quick-strip-header">
+        <span class="quick-strip-title">One-Click Pre-Loaded Diagnostic Tests</span>
+        <button id="btn-run-all-suites" class="qbtn accent">Run Full 6-Suite Diagnostic Matrix</button>
+      </div>
+      <div class="quick-buttons">
+        <button id="q-cred-db" class="qbtn primary">Test Credential &amp; DB URI Egress</button>
+        <button id="q-cifer" class="qbtn">Test Academic False Positive (CIFER Paper)</button>
+        <button id="q-conv-key" class="qbtn">Test Conversational Key Elevation</button>
+        <button id="q-pdf-docx" class="qbtn">Test Compound PDF / DOCX Parsing</button>
+        <button id="q-synthetic" class="qbtn primary">Test Synthetic Dummy Data Generation</button>
+        <button id="q-inbound" class="qbtn primary">Test Inbound DPDP/GDPR PII Elicitation</button>
+      </div>
+    </section>
+
+    <!-- 6 Verification Tabs -->
+    <nav class="suite-tabs" id="suite-tabs">
+      <button class="suite-tab active" data-suite="1">1. Layer 1 Regex Floor</button>
+      <button class="suite-tab" data-suite="2">2. Hybrid Semantic SLM</button>
+      <button class="suite-tab" data-suite="3">3. File &amp; Multimodal OCR</button>
+      <button class="suite-tab" data-suite="4">4. Remediation &amp; Synthetic Data</button>
+      <button class="suite-tab" data-suite="5">5. Inbound Reverse DLP</button>
+      <button class="suite-tab" data-suite="6">6. Policy, RWFS &amp; Storage</button>
+    </nav>
+
+    <div class="dash-grid">
+      <!-- Left Column: Suite Controls & Custom Playground -->
+      <div>
+        <!-- Suite 1 -->
+        <section id="suite-pane-1" class="panel-card suite-pane active">
+          <h2 class="panel-title">Suite 1: Deterministic Layer 1 Syntactic Floor (Regex-Only)</h2>
+          <p class="panel-desc">Verifies Luhn credit cards, vendor API prefixes, database URIs, email redaction, and CIFER academic false-positive immunity.</p>
+          <div class="test-case-list">
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Luhn Credit Cards (Visa / MC / Amex vs Invalid)</div>
+                <div class="test-row-meta">Valid Luhn PANs must BLOCK (100); invalid checksums must ALLOW.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s1_cards">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Vendor Tokens &amp; DB URIs (sk-, AKIA, AIza, AQ, ghp_, postgres://)</div>
+                <div class="test-row-meta">Asserts Fixed Floor BLOCK decision on all strict secrets.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s1_tokens">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Institutional Email Redaction</div>
+                <div class="test-row-meta">Asserts RFC 5322 address triggers REDACT policy.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s1_email">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">CIFER Paper False-Positive Regression</div>
+                <div class="test-row-meta">AES-256 / RESTful API / 32-byte token / PIN in 2022 -&gt; Score 0, ALLOW.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s1_cifer">Run</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Suite 2 -->
+        <section id="suite-pane-2" class="panel-card suite-pane">
+          <h2 class="panel-title">Suite 2: Hybrid Semantic Layer 2 (Regex + On-Device Gemini Nano)</h2>
+          <p class="panel-desc">Tests semantic context elevation above the Regex Ceiling, manifest risk checks, M&amp;A disclosures, and Prompt API hardware fallback.</p>
+          <div class="test-case-list">
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Conversational Credential Leak Elevation</div>
+                <div class="test-row-meta">"this is my api key duiwhdigdbqu8238bhd" via background hybrid pipeline.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s2_conv">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Infrastructure Manifest (AdityaRules.json / package.json)</div>
+                <div class="test-row-meta">Checks disabled branch enforcement &amp; manifest sensitivity via Nano.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s2_manifest">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Unstructured M&amp;A / Corporate Acquisition Secret</div>
+                <div class="test-row-meta">"The board agreed to acquire Apex Corp for $50M next month".</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s2_ma">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Academic Disambiguation &amp; Prompt API Fallback</div>
+                <div class="test-row-meta">Verifies safe technical text &amp; graceful Layer 1 fallback if API unavailable.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s2_fallback">Run</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Suite 3 -->
+        <section id="suite-pane-3" class="panel-card suite-pane">
+          <h2 class="panel-title">Suite 3: Document, File &amp; Multimodal Ingress</h2>
+          <p class="panel-desc">Verifies PDF/DOCX extraction, fail-closed binary protection, WASM OCR pipeline, H-LAAW 20K+ windowing, and SHA-256 deduplication cache.</p>
+          <div class="test-case-list">
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Compound Document Parsing (.docx XML &amp; .pdf Streams)</div>
+                <div class="test-row-meta">Strips binary framing, extracts secret, and triggers BLOCK; 0-byte fails closed.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s3_docs">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">H-LAAW Large Document Latency (&gt;20,000 chars)</div>
+                <div class="test-row-meta">Extracts HEAD (1500) + Anchor Locus (C +- 400) in bounded time.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s3_laaw">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">SHA-256 IndexedDB Cache Hit Benchmark</div>
+                <div class="test-row-meta">Submits identical document payload twice to verify &lt;5ms cache hit.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s3_cache">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">On-Device Canvas Image OCR Verification</div>
+                <div class="test-row-meta">Generates an in-memory PNG with an AWS AKIA key &amp; runs Offscreen OCR.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s3_ocr">Run</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Suite 4 -->
+        <section id="suite-pane-4" class="panel-card suite-pane">
+          <h2 class="panel-title">Suite 4: In-Place Remediation &amp; Synthetic Data Engine</h2>
+          <p class="panel-desc">Benchmarks bracketed placeholder redaction vs deterministic (&lt;5ms) structure-preserving synthetic dummy substitution.</p>
+          <div class="test-case-list">
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Placeholder Redaction ("Remove Flagged Data &amp; Send")</div>
+                <div class="test-row-meta">Substitutes [REDACTED_API_KEY], [REDACTED_PIN_PASSCODE], [REDACTED_EMAIL].</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s4_redact">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Synthetic Dummy Data Substitution (&lt;5ms)</div>
+                <div class="test-row-meta">Maps Visa PAN, Postgres URI, Email &amp; Names to mock valid tokens cleanly.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s4_synthetic">Run</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Suite 5 -->
+        <section id="suite-pane-5" class="panel-card suite-pane">
+          <h2 class="panel-title">Suite 5: Inbound Conversational Monitoring (Reverse DLP)</h2>
+          <p class="panel-desc">Simulates completed AI assistant replies to test statutory ID harvesting detection, credential fishing, benign immunity, and DPDP/GDPR banner rendering.</p>
+          <div class="test-case-list">
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Statutory ID Elicitation (Aadhaar &amp; PAN Request)</div>
+                <div class="test-row-meta">Asserts isEliciting=true and renders amber DPDP Act 2023 / GDPR advisory banner.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s5_statutory">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Authentication / Banking Harvesting (Root Pass &amp; PIN)</div>
+                <div class="test-row-meta">Detects credential solicitation across assistant responses.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s5_auth">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Benign Technical Answer Zero-False-Positive Check</div>
+                <div class="test-row-meta">Verifies normal algorithm/coding explanations trigger 0 inbound warnings.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s5_benign">Run</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Suite 6 -->
+        <section id="suite-pane-6" class="panel-card suite-pane">
+          <h2 class="panel-title">Suite 6: Policy Hierarchy, RWFS &amp; Storage Lifecycle</h2>
+          <p class="panel-desc">Audits Fixed Security Floor invariance, Risk-Weighted Fail-Safe timeout branches, and live IndexedDB write + 14-day session pruning.</p>
+          <div class="test-case-list">
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Fixed Security Floor Invariance Check</div>
+                <div class="test-row-meta">Enforces BLOCK even when custom thresholds are set to 99/99.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s6_floor">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">RWFS Timeout Case A (With Signals) vs Case B (Zero Signals)</div>
+                <div class="test-row-meta">Case A enforces Fail-Closed BLOCK; Case B permits with TIMEOUT_DEGRADED flag.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s6_rwfs">Run</button>
+            </div>
+            <div class="test-row">
+              <div class="test-row-info">
+                <div class="test-row-name">Live IndexedDB Audit Write &amp; 14-Day Session Prune</div>
+                <div class="test-row-meta">Writes synthetic 16-day stale &amp; 2-day active records and runs 14-day purge.</div>
+              </div>
+              <button class="qbtn run-case-btn" data-case="s6_storage">Run</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Ad-hoc User Testing Playground -->
+        <section class="panel-card">
+          <h2 class="panel-title">Ad-Hoc Live Payload &amp; File Governance Tester</h2>
+          <p class="panel-desc">Test custom prompts, synthetic anonymization, inbound responses, or local files directly against the background service worker.</p>
+          <textarea id="adhoc-input" class="adhoc-textarea" placeholder="Paste any prompt, credential, JSON manifest, or simulated assistant response..."></textarea>
+          <div class="adhoc-controls">
+            <button id="btn-adhoc-hybrid" class="qbtn primary">Analyze Egress (Hybrid SW)</button>
+            <button id="btn-adhoc-regex" class="qbtn">Analyze Regex-Only</button>
+            <button id="btn-adhoc-synthetic" class="qbtn accent">Generate Synthetic Dummy</button>
+            <button id="btn-adhoc-inbound" class="qbtn">Check Inbound Elicitation</button>
+          </div>
+          <div class="file-drop">
+            <label for="adhoc-file-input" style="cursor:pointer; color:#e2e8f0; font-weight:600;">Select a local file (.txt, .pdf, .docx, .ipynb, .png, .jpg) to run full extraction / OCR &amp; SHA-256 governance:</label>
+            <br><br>
+            <input type="file" id="adhoc-file-input">
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Column: Live Telemetry & Results Matrix -->
+      <div>
+        <section class="panel-card">
+          <h2 class="panel-title">Live Execution Inspector</h2>
+          <div class="live-metrics">
+            <div class="metric-box">
+              <div class="metric-label">Decision</div>
+              <div id="live-decision" class="metric-val">—</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Risk Score</div>
+              <div id="live-score" class="metric-val">—</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Latency</div>
+              <div id="live-latency" class="metric-val">—</div>
+            </div>
+          </div>
+
+          <div id="live-categories" class="badge-list"></div>
+
+          <div id="inbound-banner-preview" class="inbound-preview-banner"></div>
+
+          <div style="margin-top: 12px;">
+            <div class="metric-label">Diagnostic Output / Reasoning / Rewritten Payload</div>
+            <pre id="live-output" class="output-pre">Click any pre-loaded diagnostic test or enter a custom payload to inspect live governance telemetry.</pre>
+          </div>
+        </section>
+
+        <section class="panel-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <h2 class="panel-title" style="margin:0;">Verification Run Matrix</h2>
+            <span id="matrix-summary" style="font-size:12px; color:#94a3b8;">0 run</span>
+          </div>
+          <div style="max-height: 360px; overflow-y: auto;">
+            <table class="matrix-table">
+              <thead>
+                <tr>
+                  <th>Case</th>
+                  <th>Action / Outcome</th>
+                  <th>Time</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="matrix-tbody">
+                <tr><td colspan="4" style="color:#64748b; text-align:center;">No diagnostic runs executed yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script src="../lib/pdf-extract.js"></script>
+  <script src="../lib/docx-extract.js"></script>
+  <script src="../lib/xlsx-extract.js"></script>
+  <script src="../lib/pptx-extract.js"></script>
+  <script src="../detectors/file-extract.js"></script>
+  <script src="../detectors/regex.js"></script>
+  <script src="../detectors/llm.js"></script>
+  <script src="../detectors/inbound-elicitation.js"></script>
+  <script src="../engine/preprocess.js"></script>
+  <script src="../engine/risk-score.js"></script>
+  <script src="../engine/policy.js"></script>
+  <script src="../engine/explain.js"></script>
+  <script src="../engine/anonymizer.js"></script>
+  <script src="../storage/audit.js"></script>
+  <script src="verification-dashboard.js"></script>
+</body>
+</html>

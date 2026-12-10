@@ -1,0 +1,10 @@
+{
+  "name": "sentinedge-ai-governance-layer",
+  "version": "1.0.0",
+  "description": "On-device bidirectional Chrome extension governing prompt/file egress and AI PII elicitation.",
+  "private": true,
+  "scripts": {
+    "test": "node test/run-tests.js",
+    "verify": "node test/verify-all-features.js"
+  }
+}

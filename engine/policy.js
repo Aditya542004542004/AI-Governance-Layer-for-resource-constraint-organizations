@@ -228,37 +228,62 @@ function evaluatePolicy({
     });
   }
 
-  // Compile LLM timeout fail-safe reasons
+  // Compile LLM timeout fail-safe reasons (Risk-Weighted Fail-Safe / RWFS)
   const hasTimeout = Boolean(
     riskAnalysis.timedOut || 
     (llmResult && llmResult.timedOut) || 
     (Array.isArray(chunkLLMResults) && chunkLLMResults.some(c => c.timedOut))
   );
 
-  if (hasTimeout) {
-    reasons.push({
-      type: 'llm_timeout_failsafe',
-      category: 'timeout_failsafe',
-      description: 'LLM prompt execution timed out (3500ms limit); risk-weighted fail-safe policy applied'
-    });
-  }
-
   // Action decision logic
   let action = 'allow';
+  let effectiveRiskScore = riskScore;
+  let timeoutDegraded = false;
+  let auditFlag = null;
 
+  const hasSyntacticIndicators = Array.isArray(regexMatches) && regexMatches.length > 0;
   const hasBlockingRegexMatches = regexMatches.some(m => m.severity && m.severity !== 'low');
 
-  if (riskScore >= policy.blockThreshold) {
-    action = 'block';
-  } else if (riskScore >= policy.redactThreshold || hasBlockingRegexMatches) {
-    action = 'redact';
+  if (hasTimeout) {
+    if (hasSyntacticIndicators) {
+      // RWFS Case A: Timeout + syntactic risk indicators -> Fail-Closed BLOCK
+      action = 'block';
+      effectiveRiskScore = Math.max(effectiveRiskScore, 85);
+      auditFlag = 'RWFS_FAIL_CLOSED_BLOCK';
+      reasons.push({
+        type: 'llm_timeout_failsafe',
+        category: 'timeout_failsafe',
+        code: 'RWFS_FAIL_CLOSED_BLOCK',
+        description: 'On-device SLM timed out with syntactic risk indicators present; Risk-Weighted Fail-Safe enforced fail-closed BLOCK.'
+      });
+    } else {
+      // RWFS Case B: Timeout + zero syntactic indicators -> Degraded Allow with audit flag
+      timeoutDegraded = true;
+      auditFlag = 'TIMEOUT_DEGRADED';
+      reasons.push({
+        type: 'llm_timeout_failsafe',
+        category: 'timeout_failsafe',
+        code: 'TIMEOUT_DEGRADED',
+        description: 'TIMEOUT_DEGRADED: On-device SLM timed out; zero syntactic risk indicators detected, permitted with degraded audit flag.'
+      });
+    }
+  }
+
+  if (action !== 'block') {
+    if (effectiveRiskScore >= policy.blockThreshold) {
+      action = 'block';
+    } else if (effectiveRiskScore >= policy.redactThreshold || hasBlockingRegexMatches) {
+      action = 'redact';
+    }
   }
 
   return {
     action: action,
-    riskScore: riskScore,
+    riskScore: effectiveRiskScore,
     reasons: reasons,
     fixedFloorTriggered: false,
+    timeoutDegraded: timeoutDegraded,
+    auditFlag: auditFlag,
     redactedText: redactedText
   };
 }

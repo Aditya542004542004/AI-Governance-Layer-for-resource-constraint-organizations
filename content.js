@@ -186,39 +186,101 @@
   }
 
   /**
-   * Safely sends runtime messages to background worker with fail-safe local fallback.
+   * Checks whether a runtime error string indicates a dormant/idle MV3 service worker
+   * that needs a brief wake-up retry.
+   */
+  function isIdleConnectionError(errMessage) {
+    if (!errMessage) return false;
+    const msg = String(errMessage);
+    return msg.includes('Could not establish connection') ||
+           msg.includes('Receiving end does not exist') ||
+           msg.includes('message port closed');
+  }
+
+  /**
+   * Checks whether the extension context has been invalidated (e.g. extension reloaded).
+   */
+  function isContextInvalidatedError(errMessage) {
+    if (!errMessage) return false;
+    return String(errMessage).includes('Extension context invalidated');
+  }
+
+  /**
+   * Safely sends runtime messages to background worker with single 200ms idle-SW wake retry
+   * and fail-safe local fallback so user prompts never freeze.
    */
   function safeSendMessage(message, callback) {
     let hasResponded = false;
 
-    function doFallback() {
+    function doFallback(reason) {
       if (!hasResponded) {
         hasResponded = true;
+        if (reason) {
+          console.warn(`[AI Governance] Using on-page fallback (${reason}).`);
+        }
         fallbackLocalAnalyze(message, callback);
       }
     }
 
-    try {
-      if (typeof chrome !== 'undefined' && chrome && chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+    function dispatchAttempt(isRetry) {
+      try {
+        if (typeof chrome === 'undefined' || !chrome || !chrome.runtime ||
+            typeof chrome.runtime.sendMessage !== 'function' || !chrome.runtime.id) {
+          doFallback('Extension context unavailable or invalidated');
+          return;
+        }
+
         chrome.runtime.sendMessage(message, (response) => {
           try {
-            const lastErr = (typeof chrome !== 'undefined' && chrome && chrome.runtime) ? chrome.runtime.lastError : null;
-            if (lastErr || !response) {
-              doFallback();
-            } else if (!hasResponded) {
+            const lastErr = (typeof chrome !== 'undefined' && chrome && chrome.runtime)
+              ? chrome.runtime.lastError
+              : null;
+            const errMsg = lastErr ? (lastErr.message || String(lastErr)) : '';
+
+            if (errMsg) {
+              if (isContextInvalidatedError(errMsg)) {
+                doFallback('Extension context invalidated');
+                return;
+              }
+              if (!isRetry && isIdleConnectionError(errMsg)) {
+                console.info('[AI Governance] Background service worker was idle; waking up and retrying in 200ms...');
+                setTimeout(() => dispatchAttempt(true), 200);
+                return;
+              }
+              doFallback(errMsg);
+              return;
+            }
+
+            if (!response) {
+              if (!isRetry) {
+                console.info('[AI Governance] Empty response from service worker; retrying once in 200ms...');
+                setTimeout(() => dispatchAttempt(true), 200);
+                return;
+              }
+              doFallback('Empty service worker response after retry');
+              return;
+            }
+
+            if (!hasResponded) {
               hasResponded = true;
               callback(response);
             }
-          } catch (e) {
-            doFallback();
+          } catch (cbErr) {
+            doFallback(cbErr?.message || 'Callback processing warning');
           }
         });
-      } else {
-        doFallback();
+      } catch (err) {
+        const errMsg = err?.message || String(err);
+        if (!isRetry && isIdleConnectionError(errMsg) && !isContextInvalidatedError(errMsg)) {
+          console.info('[AI Governance] Service worker connection threw during wake-up; retrying in 200ms...');
+          setTimeout(() => dispatchAttempt(true), 200);
+          return;
+        }
+        doFallback(errMsg);
       }
-    } catch (err) {
-      doFallback();
     }
+
+    dispatchAttempt(false);
   }
 
   /**

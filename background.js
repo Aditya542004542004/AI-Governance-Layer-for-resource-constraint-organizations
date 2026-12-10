@@ -245,6 +245,8 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
     }
     return true;
   }
+
+  return false;
   });
 }
 
@@ -317,6 +319,8 @@ async function handleAnalyzePrompt(payload) {
     reasons: policyResult.reasons,
     categories: Array.from(new Set(categories)),
     fixedFloorTriggered: policyResult.fixedFloorTriggered,
+    timeoutDegraded: Boolean(policyResult.timeoutDegraded),
+    auditFlag: policyResult.auditFlag || null,
     latencyMs: totalLatencyMs
   });
 
@@ -342,6 +346,8 @@ async function handleAnalyzePrompt(payload) {
     llmResult: llmResult,
     redactedText: policyResult.redactedText, // <--- Sent to content script
     fixedFloorTriggered: policyResult.fixedFloorTriggered,
+    timeoutDegraded: Boolean(policyResult.timeoutDegraded),
+    auditFlag: policyResult.auditFlag || null,
     latencyMs: totalLatencyMs
   };
 }
@@ -566,19 +572,28 @@ async function runOffscreenOcr(imageData, options = {}) {
   if (typeof chrome !== 'undefined' && chrome.offscreen && typeof chrome.offscreen.createDocument === 'function') {
     await setupOffscreenDocument('offscreen.html');
     return new Promise((resolve, reject) => {
-      chrome.runtime.sendMessage({
-        target: 'offscreen',
-        type: 'OFFSCREEN_PERFORM_OCR',
-        payload: { imageData, options }
-      }, (response) => {
-        if (chrome.runtime.lastError) {
-          return reject(new Error(chrome.runtime.lastError.message));
-        }
-        if (!response || !response.success) {
-          return reject(new Error(response?.error || 'OCR failed in offscreen document'));
-        }
-        resolve(response.data);
-      });
+      const attempt = (isRetry) => {
+        chrome.runtime.sendMessage({
+          target: 'offscreen',
+          type: 'OFFSCREEN_PERFORM_OCR',
+          payload: { imageData, options }
+        }, (response) => {
+          if (chrome.runtime.lastError) {
+            const msg = chrome.runtime.lastError.message || String(chrome.runtime.lastError);
+            const isDormant = msg.includes('Could not establish connection') || msg.includes('Receiving end does not exist');
+            if (!isRetry && isDormant) {
+              setTimeout(() => attempt(true), 200);
+              return;
+            }
+            return reject(new Error(msg));
+          }
+          if (!response || !response.success) {
+            return reject(new Error(response?.error || 'OCR failed in offscreen document'));
+          }
+          resolve(response.data);
+        });
+      };
+      attempt(false);
     });
   }
 

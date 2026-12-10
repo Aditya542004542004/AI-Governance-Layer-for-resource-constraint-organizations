@@ -131,10 +131,37 @@ document.addEventListener('DOMContentLoaded', () => {
   // ==========================================
   // 3. LOCAL AUDIT LOG VIEWER
   // ==========================================
+  function sendRuntimeMessageWithRetry(message, callback) {
+    const attempt = (isRetry) => {
+      try {
+        if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id) {
+          return callback({ success: false, error: 'Extension context unavailable' });
+        }
+        chrome.runtime.sendMessage(message, (response) => {
+          const lastErr = chrome.runtime.lastError;
+          if (lastErr) {
+            const msg = lastErr.message || String(lastErr);
+            const isIdle = msg.includes('Could not establish connection') || msg.includes('Receiving end does not exist');
+            if (!isRetry && isIdle) {
+              setTimeout(() => attempt(true), 200);
+              return;
+            }
+            console.warn(`[AI Governance Popup] Runtime messaging warning: ${msg}`);
+            return callback({ success: false, error: msg });
+          }
+          callback(response || { success: false });
+        });
+      } catch (err) {
+        callback({ success: false, error: err.message });
+      }
+    };
+    attempt(false);
+  }
+
   function fetchAndRenderAuditLogs() {
     auditList.innerHTML = '<div class="empty-state">Loading local audit records...</div>';
 
-    chrome.runtime.sendMessage({ type: 'GET_AUDIT_LOGS', limit: 100 }, (response) => {
+    sendRuntimeMessageWithRetry({ type: 'GET_AUDIT_LOGS', limit: 100 }, (response) => {
       if (!response || !response.success) {
         auditList.innerHTML = '<div class="empty-state">Failed to load audit logs.</div>';
         return;
@@ -195,7 +222,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   btnClearAudit.addEventListener('click', () => {
     if (confirm('Are you sure you want to clear all locally stored audit log records?')) {
-      chrome.runtime.sendMessage({ type: 'CLEAR_AUDIT_LOGS' }, (response) => {
+      sendRuntimeMessageWithRetry({ type: 'CLEAR_AUDIT_LOGS' }, (response) => {
         if (response && response.success) {
           loadedAuditRecords = [];
           renderFilteredAuditLogs('');
@@ -211,6 +238,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const evalUrl = chrome.runtime.getURL('eval/eval-runner.html');
     chrome.tabs.create({ url: evalUrl });
   });
+
+  const btnLaunchVerify = document.getElementById('btn-launch-verify');
+  if (btnLaunchVerify) {
+    btnLaunchVerify.addEventListener('click', () => {
+      const verifyUrl = chrome.runtime.getURL('eval/verification-dashboard.html');
+      chrome.tabs.create({ url: verifyUrl });
+    });
+  }
 
   function escapeHtml(str) {
     if (!str) return '';

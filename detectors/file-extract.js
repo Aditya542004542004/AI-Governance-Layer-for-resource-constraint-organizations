@@ -231,8 +231,15 @@ async function extractTextFromFile(fileInput) {
     const isTextMime = mimeType.startsWith('text/') || mimeType.includes('json') || mimeType.includes('javascript') || isXmlMime;
     const isKnownTextExt = isEnvFile || isIpynb || textExts.includes(ext);
 
-    // Dynamic heuristic text sniffing for extensionless or uncommon text formats
-    const isSniffedText = !isKnownTextExt && isLikelyTextContent(bytes);
+    const structuredBinaryExts = ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt'];
+    const isStructuredDoc = structuredBinaryExts.includes(ext)
+      || mimeType.includes('pdf')
+      || mimeType.includes('wordprocessingml')
+      || mimeType.includes('spreadsheetml')
+      || mimeType.includes('presentationml');
+
+    // Dynamic heuristic text sniffing ONLY for non-structured, non-empty unknown extensions
+    const isSniffedText = !isKnownTextExt && !isStructuredDoc && bytes.length > 0 && isLikelyTextContent(bytes);
 
     if (isKnownTextExt || isTextMime || isSniffedText) {
       let plainText = new TextDecoder('utf-8').decode(bytes);
