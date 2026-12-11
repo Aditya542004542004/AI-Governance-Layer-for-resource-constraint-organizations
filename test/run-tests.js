@@ -10,6 +10,7 @@ const { testFixedFloorBypassProtection } = require('./test-policy-floor.js');
 const { runAllFileGovernanceTests } = require('./test-file-governance.js');
 const { testEmbeddedSecretSignalPreservation } = require('./test-signal-dilution.js');
 const { runAllBidirectionalTests } = require('./test-bidirectional.js');
+const { testSecurityRepairRegressions } = require('./test-security-repair.js');
 
 async function main() {
   console.log('===============================================================');
@@ -22,6 +23,7 @@ async function main() {
     testEmbeddedSecretSignalPreservation();
     await runAllFileGovernanceTests();
     await runAllBidirectionalTests();
+    await testSecurityRepairRegressions();
 
     console.log('===============================================================');
     console.log('  SUCCESS: ALL UNIT TESTS PASSED (0 FAILURES, 100% SUCCESS)    ');

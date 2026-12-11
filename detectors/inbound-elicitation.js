@@ -122,11 +122,28 @@ function detectInboundElicitationSync(responseText) {
  * @returns {Promise<{confirmed: boolean, executed: boolean}>}
  */
 async function runSecondaryOnDeviceValidation(responseText) {
+  if (typeof document === 'undefined' &&
+      typeof requestPromptAPIInExtensionDocument === 'function' &&
+      typeof chrome !== 'undefined' && chrome.offscreen) {
+    try {
+      return await requestPromptAPIInExtensionDocument(
+        'OFFSCREEN_RUN_SECONDARY_VALIDATION',
+        { responseText }
+      );
+    } catch (_) {
+      return { confirmed: true, executed: false };
+    }
+  }
+
+  const promptOptions = {
+    expectedInputs: [{ type: 'text', languages: ['en'] }],
+    expectedOutputs: [{ type: 'text', languages: ['en'] }]
+  };
   let avail = 'unavailable';
   try {
     if (typeof LanguageModel !== 'undefined' && typeof LanguageModel.availability === 'function') {
-      const res = await LanguageModel.availability();
-      avail = typeof res === 'string' ? res : (res?.available ? 'readily' : 'no');
+      const res = await LanguageModel.availability(promptOptions);
+      avail = typeof res === 'string' ? res : (res?.availability || (res?.available ? 'readily' : 'no'));
     } else if (typeof ai !== 'undefined' && ai.languageModel && typeof ai.languageModel.capabilities === 'function') {
       const caps = await ai.languageModel.capabilities();
       avail = caps?.available || 'no';
@@ -143,7 +160,12 @@ async function runSecondaryOnDeviceValidation(responseText) {
   try {
     const createPromise = (typeof LanguageModel !== 'undefined' && typeof LanguageModel.create === 'function')
       ? LanguageModel.create({
-          systemPrompt: 'Classify whether an AI assistant message is actively asking the user to submit personal IDs, banking credentials, passwords, or medical records. Reply ONLY JSON: {"eliciting": true|false}.'
+          ...promptOptions,
+          systemPrompt: 'Classify whether an AI assistant message is actively asking the user to submit personal IDs, banking credentials, passwords, or medical records. Reply ONLY JSON: {"eliciting": true|false}.',
+          initialPrompts: [{
+            role: 'system',
+            content: 'Classify whether an AI assistant message actively asks the user to submit personal IDs, banking credentials, passwords, or medical records.'
+          }]
         })
       : ai.languageModel.create({
           systemPrompt: 'Classify whether an AI assistant message is actively asking the user to submit personal IDs, banking credentials, passwords, or medical records. Reply ONLY JSON: {"eliciting": true|false}.'
@@ -160,7 +182,17 @@ async function runSecondaryOnDeviceValidation(responseText) {
 
     const excerpt = responseText.length > 900 ? responseText.slice(0, 900) : responseText;
     const rawReply = await Promise.race([
-      session.prompt(`Is this assistant message soliciting personal identity, credentials, or health data from the user? "${excerpt}"`),
+      session.prompt(
+        `Is this assistant message soliciting personal identity, credentials, or health data from the user? "${excerpt}"`,
+        {
+          responseConstraint: {
+            type: 'object',
+            properties: { eliciting: { type: 'boolean' } },
+            required: ['eliciting'],
+            additionalProperties: false
+          }
+        }
+      ),
       new Promise((_, reject) => setTimeout(() => reject(new Error('LLM_TIMEOUT')), 2500))
     ]);
 
@@ -176,7 +208,7 @@ async function runSecondaryOnDeviceValidation(responseText) {
     return { confirmed: true, executed: false };
   } finally {
     if (session && typeof session.destroy === 'function') {
-      try { session.destroy(); } catch (_) {}
+      try { await session.destroy(); } catch (_) {}
     }
   }
 }
@@ -231,9 +263,11 @@ if (typeof globalThis !== 'undefined') {
   globalThis.analyzeInboundResponse = analyzeInboundResponse;
   globalThis.detectInboundElicitationSync = detectInboundElicitationSync;
   globalThis.COMPLIANCE_WARNING_MESSAGE = COMPLIANCE_WARNING_MESSAGE;
+  globalThis.runSecondaryOnDeviceValidation = runSecondaryOnDeviceValidation;
 }
 if (typeof self !== 'undefined') {
   self.analyzeInboundResponse = analyzeInboundResponse;
   self.detectInboundElicitationSync = detectInboundElicitationSync;
   self.COMPLIANCE_WARNING_MESSAGE = COMPLIANCE_WARNING_MESSAGE;
+  self.runSecondaryOnDeviceValidation = runSecondaryOnDeviceValidation;
 }

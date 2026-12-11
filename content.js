@@ -18,6 +18,7 @@
 
   let isBypassingInterception = false;
   let isScanningActive = false;
+  let hasUnverifiedAttachment = false;
   let lastProcessedPrompt = '';
   let lastProcessedTime = 0;
   let lastInteractedFileInput = null;
@@ -218,7 +219,13 @@
         if (reason) {
           console.warn(`[AI Governance] Using on-page fallback (${reason}).`);
         }
-        fallbackLocalAnalyze(message, callback);
+        if (typeof runLocalGovernanceFallback !== 'function') {
+          callback({ success: false, error: 'Local security fallback is unavailable.' });
+          return;
+        }
+        runLocalGovernanceFallback(message).then(callback).catch((err) => {
+          callback({ success: false, error: err?.message || String(err) });
+        });
       }
     }
 
@@ -284,147 +291,6 @@
   }
 
   /**
-   * Direct in-content-script governance evaluation fallback if background worker is unavailable.
-   */
-  async function fallbackLocalAnalyze(message, callback) {
-    if (message.type === 'ANALYZE_PROMPT') {
-      const { promptText, destinationDomain = 'unknown' } = message.payload;
-      
-      const regexMatches = typeof runRegexChecks === 'function' ? runRegexChecks(promptText) : [];
-      let llmResult = { sensitive: false, category: null, confidence: 0, skipped: true };
-      if (typeof runLLMCheck === 'function') {
-        llmResult = await runLLMCheck(promptText);
-      }
-
-      const riskAnalysis = typeof calculateRiskScore === 'function' ? calculateRiskScore({
-        regexMatches, llmResult, userRole: 'engineering', destinationDomain
-      }) : { score: regexMatches.length > 0 ? 85 : 0 };
-
-      const policyResult = typeof evaluatePolicy === 'function' ? evaluatePolicy({
-        promptText, regexMatches, llmResult, riskAnalysis, customPolicyConfig: { blockThreshold: 75, redactThreshold: 45 }
-      }) : { action: regexMatches.length > 0 ? 'block' : 'allow', riskScore: riskAnalysis.score, reasons: [] };
-
-      const explanation = typeof generateExplanation === 'function' ? generateExplanation(policyResult) : 'Governance decision applied.';
-
-      if (typeof logAuditRecord === 'function') {
-        await logAuditRecord({
-          timestamp: new Date().toISOString(),
-          promptText, destinationDomain, riskScore: policyResult.riskScore, decision: policyResult.action, explanation
-        });
-      }
-
-      callback({
-        success: true,
-        data: {
-          action: policyResult.action,
-          riskScore: policyResult.riskScore,
-          explanation: explanation,
-          reasons: policyResult.reasons || [],
-          regexMatches: regexMatches,
-          llmResult: llmResult,
-          redactedText: policyResult.redactedText
-        }
-      });
-    } else if (message.type === 'ANALYZE_FILE' || message.type === 'ANALYZE_BATCH_FILES') {
-      const payload = message.payload || {};
-      const files = payload.files || [payload];
-      const firstData = (files[0] && files[0].extractedData) ? files[0].extractedData : (files[0] || {});
-      const { fileName = 'file', text = '', unscannable = false, reason = '' } = firstData;
-
-      const regexMatches = typeof runRegexChecks === 'function' ? runRegexChecks(text) : [];
-      
-      const riskAnalysis = typeof calculateRiskScore === 'function' ? calculateRiskScore({
-        regexMatches, unscannable, destinationDomain: payload.destinationDomain || 'unknown'
-      }) : { score: unscannable ? 85 : 0 };
-
-      const policyResult = typeof evaluatePolicy === 'function' ? evaluatePolicy({
-        regexMatches, unscannable, fileName, unscannableReason: reason, riskAnalysis
-      }) : { action: unscannable ? 'block' : 'allow', riskScore: riskAnalysis.score, reasons: [] };
-
-      const explanation = typeof generateExplanation === 'function' ? generateExplanation({ ...policyResult, fileName }) : 'File governance decision applied.';
-
-      callback({
-        success: true,
-        data: {
-          action: policyResult.action,
-          riskScore: policyResult.riskScore,
-          explanation: explanation,
-          reasons: policyResult.reasons || [],
-          fileName: fileName,
-          fileResults: [{ action: policyResult.action, riskScore: policyResult.riskScore, fileName }]
-        }
-      });
-    } else if (message.type === 'ANALYZE_IMAGE_TEXT') {
-      const { extractedText = '', fileName = 'image.png', destinationDomain = 'unknown' } = message.payload || {};
-      const regexMatches = typeof runRegexChecks === 'function' ? runRegexChecks(extractedText) : [];
-      let llmResult = { sensitive: false, category: null, confidence: 0, skipped: true };
-      if (typeof runLLMCheck === 'function' && extractedText) {
-        llmResult = await runLLMCheck(extractedText);
-      }
-      const riskAnalysis = typeof calculateRiskScore === 'function' ? calculateRiskScore({
-        regexMatches, llmResult, userRole: 'engineering', destinationDomain
-      }) : { score: regexMatches.length > 0 ? 85 : 0 };
-      const policyResult = typeof evaluatePolicy === 'function' ? evaluatePolicy({
-        promptText: extractedText, regexMatches, llmResult, riskAnalysis, fileName, customPolicyConfig: { blockThreshold: 75, redactThreshold: 45 }
-      }) : { action: regexMatches.length > 0 ? 'block' : 'allow', riskScore: riskAnalysis.score, reasons: [] };
-      const explanation = typeof generateExplanation === 'function' ? generateExplanation({ ...policyResult, fileName }) : 'Image OCR governance decision applied.';
-
-      if (typeof logAuditRecord === 'function') {
-        await logAuditRecord({
-          timestamp: new Date().toISOString(),
-          promptText: `[IMAGE OCR: ${fileName}] ${extractedText.substring(0, 300)}`,
-          destinationDomain, riskScore: policyResult.riskScore, decision: policyResult.action, explanation,
-          sourceType: 'image_ocr', fileName
-        });
-      }
-
-      callback({
-        success: true,
-        data: {
-          action: policyResult.action,
-          riskScore: policyResult.riskScore,
-          explanation: explanation,
-          reasons: policyResult.reasons || [],
-          regexMatches: regexMatches,
-          llmResult: llmResult,
-          fileName: fileName,
-          sourceType: 'image_ocr'
-        }
-      });
-    } else if (message.type === 'ANALYZE_INBOUND_RESPONSE') {
-      const { responseText = '', destinationDomain = 'unknown', sessionId = 'default-session' } = message.payload || {};
-      const inboundResult = (typeof analyzeInboundResponse === 'function')
-        ? await analyzeInboundResponse(responseText)
-        : (typeof detectInboundElicitationSync === 'function')
-          ? detectInboundElicitationSync(responseText)
-          : { isEliciting: false, categories: [], matchedTriggers: [], warning: '' };
-
-      if (inboundResult.isEliciting && typeof logConversationTurn === 'function') {
-        await logConversationTurn({
-          sessionId,
-          timestamp: new Date().toISOString(),
-          destinationDomain,
-          direction: 'inbound',
-          inboundElicitation: true,
-          elicitationCategories: inboundResult.categories || [],
-          warning: inboundResult.warning || '',
-          snippet: responseText.slice(0, 180)
-        }).catch(() => {});
-      }
-
-      callback({
-        success: true,
-        data: inboundResult
-      });
-    } else if (message.type === 'LOG_CONVERSATION_TURN') {
-      if (typeof logConversationTurn === 'function') {
-        await logConversationTurn(message.payload || {}).catch(() => {});
-      }
-      callback({ success: true, data: {} });
-    }
-  }
-
-  /**
    * Attaches submission and file upload event interceptors.
    */
   function attachInterceptors() {
@@ -441,6 +307,13 @@
 
   function handleKeyDown(event) {
     if (event.key === 'Enter' && !event.shiftKey) {
+      if (hasUnverifiedAttachment) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        showStatusChip('Remove or rescan the unverified attachment before sending.');
+        return;
+      }
       if (isScanningActive) {
         event.preventDefault();
         event.stopPropagation();
@@ -481,6 +354,13 @@
     if (isBypassingInterception) return;
 
     if (isSendButtonElement(event.target)) {
+      if (hasUnverifiedAttachment) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        showStatusChip('Remove or rescan the unverified attachment before sending.');
+        return;
+      }
       if (isScanningActive) {
         event.preventDefault();
         event.stopPropagation();
@@ -500,6 +380,13 @@
     if (isBypassingInterception) return;
 
     if (isSendButtonElement(event.target)) {
+      if (hasUnverifiedAttachment) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        showStatusChip('Remove or rescan the unverified attachment before sending.');
+        return;
+      }
       if (isScanningActive) {
         event.preventDefault();
         event.stopPropagation();
@@ -523,6 +410,14 @@
 
   function handleFormSubmit(event) {
     if (isBypassingInterception) return;
+
+    if (hasUnverifiedAttachment) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      showStatusChip('Remove or rescan the unverified attachment before sending.');
+      return;
+    }
 
     if (isScanningActive) {
       event.preventDefault();
@@ -613,6 +508,11 @@
     if (isBypassingInterception) return;
 
     const target = event.target;
+    if (target && target.tagName === 'INPUT' && target.type === 'file' &&
+        (!target.files || target.files.length === 0) && target === lastInteractedFileInput) {
+      hasUnverifiedAttachment = false;
+      return;
+    }
     if (target && target.tagName === 'INPUT' && target.type === 'file' && target.files && target.files.length > 0) {
       lastInteractedFileInput = target;
       const files = Array.from(target.files).filter(f => {
@@ -708,6 +608,17 @@
   async function processFileGovernance(files, targetElement, eventType = 'change') {
     if (!files || files.length === 0) return;
 
+    if (targetElement && targetElement.tagName === 'INPUT' && targetElement.type === 'file') {
+      if (!clearFileInputSelection(targetElement)) {
+        hasUnverifiedAttachment = true;
+        showSecurityErrorModal('The selected original file could not be removed from the upload control before screening.', {
+          fileName: files.map(file => file.name).join(', '),
+          retry: () => processFileGovernance(files, targetElement, eventType)
+        });
+        return;
+      }
+      hasUnverifiedAttachment = false;
+    }
     isScanningActive = true;
     const sendBtn = findSendButton();
     if (sendBtn) {
@@ -745,13 +656,9 @@
       } catch (readErr) {
         console.error('[AI Governance] Error reading image file:', readErr);
         unlockScanningState();
-        showGovernanceModal({
-          action: 'block',
+        showSecurityErrorModal('Image file could not be read for security screening.', {
           fileName: file.name,
-          riskScore: 90,
-          explanation: 'Image file could not be read for security screening.',
-          reasons: ['File read error during pre-submission screening.'],
-          onDismiss: () => {}
+          retry: () => processFileGovernance(files, targetElement, eventType)
         });
         return;
       }
@@ -768,29 +675,26 @@
         },
         (response) => {
           unlockScanningState();
-
-          if (!response || !response.success) {
-            console.error('[AI Governance] Error analyzing image file:', response?.error);
-            showGovernanceModal({
-              action: 'block',
+          dispatchGovernanceDecision(response, {
+            kind: 'image',
+            onInvalid: () => showSecurityErrorModal(response?.error || 'Image security analysis failed or returned an invalid decision.', {
               fileName: file.name,
-              riskScore: 90,
-              explanation: 'Security inspection for image file encountered an error. Enforcing Fail-Closed security.',
-              reasons: [response?.error || 'Security inspection service communication error.'],
-              onDismiss: () => {}
-            });
-            return;
+              retry: () => processFileGovernance(files, targetElement, eventType)
+            }),
+            onDecision: (data) => handleImageDecision(data)
+          });
+        }
+      );
+
+      async function handleImageDecision(data) {
+          if (data.degradedMode) {
+            showStatusChip(`Image scan is running in ${data.degradedMode} mode.`);
+            setTimeout(removeStatusChip, 3000);
           }
-
-          const data = response.data || {};
-
-          // Purely visual image (genuinely no text detected by OCR)
-          if (data.isVisualImage || (data.action === 'allow' && (!data.reasons || data.reasons.length === 0))) {
-            console.log(`[AI Governance] Image '${file.name}' is purely visual (no sensitive text). Permitting attachment.`);
+          if (data.action === 'allow') {
             dispatchOriginalFileAttach(files, targetElement, eventType);
             return;
           }
-
           if (data.action === 'block') {
             showGovernanceModal({
               action: 'block',
@@ -809,30 +713,33 @@
               reasons: data.reasons,
               onRedactAndResend: async () => {
                 showStatusChip(`[Blacking out sensitive text in ${file.name}...]`);
-                let fileToAttach = file;
-                if (typeof redactImageFile === 'function') {
-                  try {
-                    fileToAttach = await redactImageFile(file, data.regexMatches || [], data.ocrResult || {});
-                  } catch (redactErr) {
-                    console.warn('[AI Governance] Error performing on-device canvas image redaction:', redactErr);
+                try {
+                  if (typeof redactImageFile !== 'function') throw new Error('Image redaction engine is unavailable.');
+                  const fileToAttach = await redactImageFile(file, data.regexMatches, data.ocrResult);
+                  if (!isVerifiedRedactedImage(file, fileToAttach)) {
+                    throw new Error('Image redaction could not be verified.');
                   }
+                  removeStatusChip();
+                  dispatchOriginalFileAttach([fileToAttach], targetElement, eventType);
+                } catch (redactErr) {
+                  console.error('[AI Governance] Image redaction failed; original image remains blocked:', redactErr);
+                  removeStatusChip();
+                  showSecurityErrorModal('Image redaction failed or could not be verified.', {
+                    fileName: file.name,
+                    retry: () => processFileGovernance(files, targetElement, eventType)
+                  });
                 }
-                removeStatusChip();
-                dispatchOriginalFileAttach([fileToAttach], targetElement, eventType);
               },
               onDismiss: () => {}
             });
-          } else {
-            // Action = 'allow'
-            dispatchOriginalFileAttach(files, targetElement, eventType);
           }
-        }
-      );
+      }
       return;
     }
 
     const extractedFilesData = [];
 
+    try {
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
 
@@ -917,26 +824,55 @@
         extractedFilesData.push({ file, extractedData });
       }
     }
+    } catch (extractionError) {
+      unlockScanningState();
+      showSecurityErrorModal('One or more files could not be extracted for security screening.', {
+        fileName: files.map(file => file.name).join(', '),
+        retry: () => processFileGovernance(files, targetElement, eventType)
+      });
+      console.error('[AI Governance] File extraction failed; original files remain blocked:', extractionError);
+      return;
+    }
+
+    const analyzableFiles = extractedFilesData.filter(item => !item.extractedData.isFolderOrDirectory);
+    if (analyzableFiles.length === 0) {
+      unlockScanningState();
+      showSecurityErrorModal('No files could be verified for attachment.', {
+        fileName: files.map(file => file.name).join(', '),
+        retry: () => processFileGovernance(files, targetElement, eventType)
+      });
+      return;
+    }
 
     safeSendMessage(
       {
         type: 'ANALYZE_BATCH_FILES',
         payload: {
-          files: extractedFilesData.map(item => ({ extractedData: item.extractedData })),
+          files: analyzableFiles.map(item => ({ extractedData: item.extractedData })),
           destinationDomain: window.location.hostname
         }
       },
       (response) => {
         unlockScanningState();
+        dispatchGovernanceDecision(response, {
+          kind: 'batch',
+          expectedFileCount: analyzableFiles.length,
+          expectedFileNames: analyzableFiles.map(item => item.extractedData.fileName),
+          onInvalid: () => showSecurityErrorModal(response?.error || 'File security analysis failed or returned an invalid decision.', {
+            fileName: files.map(file => file.name).join(', '),
+            retry: () => processFileGovernance(files, targetElement, eventType)
+          }),
+          onDecision: data => handleBatchDecision(data)
+        });
+      }
+    );
 
-        if (!response || !response.success) {
-          console.error('[AI Governance] Error analyzing batch files:', response?.error);
-          dispatchOriginalFileAttach(files, targetElement, eventType);
-          return;
+    async function handleBatchDecision(data) {
+        if (data.degradedMode) {
+          showStatusChip(`File scan is running in ${data.degradedMode} mode.`);
+          setTimeout(removeStatusChip, 3000);
         }
-
-        const data = response.data;
-        const fileResults = data.fileResults || [];
+        const fileResults = data.fileResults;
         const blockedFile = fileResults.find(r => r.action === 'block');
 
         if (data.action === 'block' || blockedFile) {
@@ -950,7 +886,8 @@
             onDismiss: () => {}
           });
         } else if (data.action === 'redact') {
-          const redactFile = fileResults.find(r => r.action === 'redact') || fileResults[0] || {};
+          const redactIndex = fileResults.findIndex(r => r.action === 'redact');
+          const redactFile = fileResults[redactIndex];
           showGovernanceModal({
             action: 'redact',
             fileName: redactFile.fileName || files[0].name,
@@ -959,31 +896,57 @@
             reasons: data.reasons || redactFile.reasons,
             onRedactAndResend: async () => {
               const processedFiles = [];
-              for (const fItem of extractedFilesData) {
-                const f = fItem.file;
-                const extData = fItem.extractedData || {};
-                if (isImageFile(f) && extData.sourceType === 'image_ocr' && typeof redactImageFile === 'function') {
-                  showStatusChip(`[Blacking out sensitive text in ${f.name}...]`);
-                  try {
-                    const sanitized = await redactImageFile(f, data.regexMatches || [], extData.ocrResult || {});
-                    processedFiles.push(sanitized);
-                  } catch (_) {
-                    processedFiles.push(f);
+              try {
+                for (let i = 0; i < analyzableFiles.length; i++) {
+                  const item = analyzableFiles[i];
+                  const result = fileResults[i];
+                  if (result.action === 'allow') {
+                    processedFiles.push(item.file);
+                    continue;
                   }
-                } else {
-                  processedFiles.push(f);
+
+                  showStatusChip(`Creating sanitized copy of ${item.file.name}...`);
+                  if (isImageFile(item.file)) {
+                    if (typeof redactImageFile !== 'function') throw new Error('Image redaction engine is unavailable.');
+                    const sanitized = await redactImageFile(item.file, result.regexMatches, item.extractedData.ocrResult || {});
+                    if (!isVerifiedRedactedImage(item.file, sanitized)) {
+                      throw new Error(`Image redaction could not be verified for ${item.file.name}.`);
+                    }
+                    processedFiles.push(sanitized);
+                    continue;
+                  }
+
+                  const sanitizedText = redactTextWithMatches(item.extractedData.text || '', result.regexMatches);
+                  if (!sanitizedText) {
+                    throw new Error(`Document redaction could not be verified for ${item.file.name}.`);
+                  }
+                  const baseName = item.file.name.replace(/\.[^.]+$/, '');
+                  processedFiles.push(new File(
+                    [sanitizedText],
+                    `${baseName}.redacted.txt`,
+                    { type: 'text/plain;charset=utf-8', lastModified: Date.now() }
+                  ));
                 }
+                removeStatusChip();
+                if (processedFiles.length !== analyzableFiles.length) {
+                  throw new Error('The sanitized attachment set did not match the scanned file set.');
+                }
+                dispatchOriginalFileAttach(processedFiles, targetElement, eventType);
+              } catch (redactionError) {
+                console.error('[AI Governance] Attachment redaction failed; originals remain blocked:', redactionError);
+                removeStatusChip();
+                showSecurityErrorModal('One or more files could not be safely redacted. No original files were attached.', {
+                  fileName: files.map(file => file.name).join(', '),
+                  retry: () => processFileGovernance(files, targetElement, eventType)
+                });
               }
-              removeStatusChip();
-              dispatchOriginalFileAttach(processedFiles, targetElement, eventType);
             },
             onDismiss: () => {}
           });
         } else {
-          dispatchOriginalFileAttach(files, targetElement, eventType);
+          dispatchOriginalFileAttach(analyzableFiles.map(item => item.file), targetElement, eventType);
         }
-      }
-    );
+    }
   }
 
   /**
@@ -1285,13 +1248,25 @@
         }
       },
       (response) => {
-        if (!response || !response.success) {
-          console.error('[AI Governance] Error processing prompt:', response?.error);
-          dispatchOriginalSubmission(inputEl);
-          return;
+        const isValid = dispatchGovernanceDecision(response, {
+          kind: 'prompt',
+          originalText: promptText,
+          onInvalid: () => showSecurityErrorModal(response?.error || 'The security check did not return a valid decision.', {
+            retry: () => processPromptSubmission(promptText, inputEl)
+          }),
+          onDecision: (decision) => handlePromptDecision(decision)
+        });
+        if (!isValid) {
+          console.error('[AI Governance] Prompt submission blocked because analysis failed or returned an invalid decision.', response?.error);
         }
+      }
+    );
 
-        const data = response.data;
+    function handlePromptDecision(data) {
+        if (data.degradedMode) {
+          showStatusChip(`Security scan is running in ${data.degradedMode} mode.`);
+          setTimeout(removeStatusChip, 3000);
+        }
 
         const handleSyntheticReplace = () => {
           const anonResult = (typeof generateSyntheticReplacement === 'function')
@@ -1299,11 +1274,23 @@
             : null;
           const syntheticText = (anonResult && anonResult.syntheticText)
             ? anonResult.syntheticText
-            : redactSensitiveText(promptText, data.regexMatches);
+            : redactTextWithMatches(promptText, data.regexMatches);
+          if (!syntheticText || syntheticText === promptText || containsAnyMatch(syntheticText, data.regexMatches)) {
+            showSecurityErrorModal('Sensitive prompt data could not be safely replaced. Nothing was submitted.', {
+              retry: () => processPromptSubmission(promptText, inputEl)
+            });
+            return;
+          }
           const replacedCount = anonResult ? anonResult.replacementsCount : (data.regexMatches || []).length;
 
           const activeInput = (inputEl && document.contains(inputEl)) ? inputEl : findPromptInput();
-          setInputValue(activeInput, syntheticText);
+          if (!activeInput || !setInputValue(activeInput, syntheticText) ||
+              getInputValue(activeInput) !== syntheticText) {
+            showSecurityErrorModal('The sanitized prompt could not be applied to the editor. Nothing was submitted.', {
+              retry: () => processPromptSubmission(promptText, inputEl)
+            });
+            return;
+          }
 
           showStatusChip(`✓ Synthetic dummy tokens applied (${replacedCount || 1} replaced) — Sending...`);
           setTimeout(removeStatusChip, 2400);
@@ -1347,11 +1334,20 @@
             regexMatches: data.regexMatches,
             onReplaceWithSynthetic: handleSyntheticReplace,
             onRedactAndResend: () => {
-              const textToSubmit = data.redactedText || redactSensitiveText(promptText, data.regexMatches);
-              setInputValue(inputEl, textToSubmit);
+              const textToSubmit = redactTextWithMatches(promptText, data.regexMatches);
+              const activeInput = (inputEl && document.contains(inputEl)) ? inputEl : findPromptInput();
+              if (!textToSubmit || textToSubmit !== data.redactedText || !activeInput ||
+                  !setInputValue(activeInput, textToSubmit) ||
+                  getInputValue(activeInput) !== textToSubmit ||
+                  containsAnyMatch(textToSubmit, data.regexMatches)) {
+                showSecurityErrorModal('Prompt redaction could not be verified. Nothing was submitted.', {
+                  retry: () => processPromptSubmission(promptText, inputEl)
+                });
+                return;
+              }
               // Allow React 18 / Lexical 120ms to process state reconciliation and update composer state
               setTimeout(() => {
-                dispatchOriginalSubmission(inputEl);
+                dispatchOriginalSubmission(activeInput);
               }, 120);
             },
             onDismiss: () => {
@@ -1363,19 +1359,21 @@
           // Action = 'allow'
           dispatchOriginalSubmission(inputEl);
         }
-      }
-    );
+    }
   }
 
-  function redactSensitiveText(text, regexMatches = []) {
-    let result = text;
-    for (const match of regexMatches) {
-      if (match.match) {
-        const placeholder = `[REDACTED_${(match.category || 'DATA').toUpperCase()}]`;
-        result = result.split(match.match).join(placeholder);
-      }
-    }
-    return result;
+  function showSecurityErrorModal(message, { fileName, retry } = {}) {
+    showGovernanceModal({
+      action: 'block',
+      title: 'Security Check Failed',
+      primaryActionLabel: 'Retry Security Check',
+      fileName,
+      riskScore: 0,
+      explanation: `${message} For safety, the original content was not submitted.`,
+      reasons: ['Security decision unavailable or invalid.'],
+      onRetry: retry,
+      onDismiss: () => {}
+    });
   }
 
   function dispatchOriginalSubmission(inputEl) {
@@ -1432,7 +1430,20 @@
     if (existing) existing.remove();
   }
 
-  function showGovernanceModal({ action, fileName, riskScore, explanation, reasons, regexMatches, onRedactAndResend, onReplaceWithSynthetic, onDismiss }) {
+  function showGovernanceModal({
+    action,
+    title,
+    primaryActionLabel,
+    fileName,
+    riskScore,
+    explanation,
+    reasons,
+    regexMatches,
+    onRedactAndResend,
+    onReplaceWithSynthetic,
+    onRetry,
+    onDismiss
+  }) {
     const existing = document.getElementById('ai-gov-modal-root');
     if (existing) existing.remove();
 
@@ -1460,7 +1471,7 @@
     const isImageAttachment = fileName && /\.(png|jpe?g|webp)$/i.test(fileName);
 
     if (fileName) {
-      primaryButtonText = isImageAttachment ? 'Blackout Sensitive Data & Upload' : 'Proceed with Upload';
+      primaryButtonText = isImageAttachment ? 'Blackout Sensitive Data & Upload' : 'Upload Sanitized Text Copy';
       secondaryButtonText = isBlock ? 'Understand & Cancel Attachment' : 'Cancel Attachment';
     } else if (!isBlock) {
       secondaryButtonText = 'Keep & Edit Manually';
@@ -1471,7 +1482,7 @@
         <div class="ai-gov-modal-header ${action}">
           <div class="ai-gov-title-wrapper">
             <span class="ai-gov-badge ${action}">${action}</span>
-            <h3 class="ai-gov-modal-title">AI Governance Guardrail</h3>
+            <h3 class="ai-gov-modal-title">${escapeHtml(title || 'AI Governance Guardrail')}</h3>
           </div>
         </div>
         <div class="ai-gov-modal-body">
@@ -1499,6 +1510,9 @@
           ` : ''}
         </div>
         <div class="ai-gov-modal-footer">
+          ${onRetry ? `
+            <button id="ai-gov-btn-retry" class="ai-gov-btn ai-gov-btn-primary">${escapeHtml(primaryActionLabel || 'Retry')}</button>
+          ` : ''}
           ${!fileName && onReplaceWithSynthetic ? `
             <button id="ai-gov-btn-synthetic" class="ai-gov-btn ai-gov-btn-synthetic">Replace with Synthetic Dummy &amp; Resend</button>
           ` : ''}
@@ -1516,6 +1530,14 @@
       overlay.remove();
       if (onDismiss) onDismiss();
     });
+
+    const retryBtn = document.getElementById('ai-gov-btn-retry');
+    if (retryBtn && onRetry) {
+      retryBtn.addEventListener('click', () => {
+        overlay.remove();
+        onRetry();
+      });
+    }
 
     const syntheticBtn = document.getElementById('ai-gov-btn-synthetic');
     if (syntheticBtn && onReplaceWithSynthetic) {

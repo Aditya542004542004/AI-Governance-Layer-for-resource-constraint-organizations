@@ -200,12 +200,22 @@ function evaluatePolicy({
   // ==========================================
 
   // Resolve admin configuration, ensuring custom settings can tighten but NEVER loosen security
+  const configuredBlockThreshold = Number(customPolicyConfig.blockThreshold);
+  const configuredRedactThreshold = Number(customPolicyConfig.redactThreshold);
+  const blockThreshold = Math.max(0, Math.min(
+    89,
+    Number.isFinite(configuredBlockThreshold)
+      ? configuredBlockThreshold
+      : DEFAULT_POLICY_CONFIG.blockThreshold
+  ));
   const policy = {
-    blockThreshold: Math.min(89, customPolicyConfig.blockThreshold ?? DEFAULT_POLICY_CONFIG.blockThreshold),
-    redactThreshold: Math.min(
-      customPolicyConfig.blockThreshold ?? DEFAULT_POLICY_CONFIG.blockThreshold,
-      customPolicyConfig.redactThreshold ?? DEFAULT_POLICY_CONFIG.redactThreshold
-    )
+    blockThreshold,
+    redactThreshold: Math.max(0, Math.min(
+      blockThreshold,
+      Number.isFinite(configuredRedactThreshold)
+        ? configuredRedactThreshold
+        : DEFAULT_POLICY_CONFIG.redactThreshold
+    ))
   };
 
   // Compile structured regex reasons
@@ -240,6 +250,7 @@ function evaluatePolicy({
   let effectiveRiskScore = riskScore;
   let timeoutDegraded = false;
   let auditFlag = null;
+  let degradedMode = null;
 
   const hasSyntacticIndicators = Array.isArray(regexMatches) && regexMatches.length > 0;
   const hasBlockingRegexMatches = regexMatches.some(m => m.severity && m.severity !== 'low');
@@ -259,6 +270,7 @@ function evaluatePolicy({
     } else {
       // RWFS Case B: Timeout + zero syntactic indicators -> Degraded Allow with audit flag
       timeoutDegraded = true;
+      degradedMode = 'regex-only-timeout';
       auditFlag = 'TIMEOUT_DEGRADED';
       reasons.push({
         type: 'llm_timeout_failsafe',
@@ -267,6 +279,21 @@ function evaluatePolicy({
         description: 'TIMEOUT_DEGRADED: On-device SLM timed out; zero syntactic risk indicators detected, permitted with degraded audit flag.'
       });
     }
+  }
+
+  const hasRegexOnlyFallback = Boolean(
+    (llmResult && llmResult.degradedMode === 'regex-only') ||
+    (Array.isArray(chunkLLMResults) && chunkLLMResults.some(chunk => chunk && chunk.degradedMode === 'regex-only'))
+  );
+  if (!degradedMode && hasRegexOnlyFallback) {
+    degradedMode = 'regex-only';
+    auditFlag = 'REGEX_ONLY_FALLBACK';
+    reasons.push({
+      type: 'analysis_degraded',
+      category: 'regex_only_fallback',
+      code: 'REGEX_ONLY_FALLBACK',
+      description: 'Gemini Nano was unavailable or disabled; the authorized Regex-only decision was applied.'
+    });
   }
 
   if (action !== 'block') {
@@ -283,6 +310,7 @@ function evaluatePolicy({
     reasons: reasons,
     fixedFloorTriggered: false,
     timeoutDegraded: timeoutDegraded,
+    degradedMode: degradedMode,
     auditFlag: auditFlag,
     redactedText: redactedText
   };

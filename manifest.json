@@ -8,9 +8,6 @@
     "activeTab",
     "offscreen"
   ],
-  "host_permissions": [
-    "http://localhost:3000/*"
-  ],
   "background": {
     "service_worker": "background.js"
   },
@@ -36,6 +33,8 @@
         "detectors/regex.js",
         "detectors/llm.js",
         "detectors/inbound-elicitation.js",
+        "lib/security-guard.js",
+        "lib/local-fallback.js",
         "engine/preprocess.js",
         "engine/risk-score.js",
         "engine/policy.js",

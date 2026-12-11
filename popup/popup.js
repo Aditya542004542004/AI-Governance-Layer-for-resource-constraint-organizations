@@ -14,7 +14,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const toggleRegex = document.getElementById('toggle-regex');
   const toggleLLM = document.getElementById('toggle-llm');
   const toggleSync = document.getElementById('toggle-sync');
-  const syncWarning = document.getElementById('sync-warning');
 
   const selectRole = document.getElementById('select-role');
   const sliderBlock = document.getElementById('slider-block');
@@ -65,9 +64,17 @@ document.addEventListener('DOMContentLoaded', () => {
   // 2. SETTINGS LOAD & BINDING
   // ==========================================
   chrome.storage.local.get(DEFAULT_SETTINGS, (settings) => {
+    const lastError = chrome.runtime.lastError;
+    if (lastError) {
+      btnSaveSettings.textContent = 'Settings Unavailable';
+      btnSaveSettings.disabled = true;
+      console.error('[AI Governance Popup] Could not load settings:', lastError.message);
+      return;
+    }
     toggleRegex.checked = settings.enableRegex !== false;
     toggleLLM.checked = settings.enableLLM !== false;
-    toggleSync.checked = Boolean(settings.enableMetadataSync);
+    toggleSync.checked = false;
+    toggleSync.disabled = true;
     selectRole.value = settings.userRole || 'engineering';
 
     sliderBlock.value = settings.blockThreshold || 75;
@@ -75,7 +82,6 @@ document.addEventListener('DOMContentLoaded', () => {
     valueBlock.textContent = sliderBlock.value;
     valueRedact.textContent = sliderRedact.value;
 
-    updateSyncWarningVisibility();
   });
 
   // Real-time Slider Value Updates
@@ -95,28 +101,25 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  toggleSync.addEventListener('change', updateSyncWarningVisibility);
-
-  function updateSyncWarningVisibility() {
-    if (toggleSync.checked) {
-      syncWarning.classList.remove('hidden');
-    } else {
-      syncWarning.classList.add('hidden');
-    }
-  }
-
   // Save Settings Handler
   btnSaveSettings.addEventListener('click', () => {
     const newSettings = {
       enableRegex: toggleRegex.checked,
       enableLLM: toggleLLM.checked,
-      enableMetadataSync: toggleSync.checked,
+      enableMetadataSync: false,
       userRole: selectRole.value,
       blockThreshold: parseInt(sliderBlock.value, 10),
       redactThreshold: parseInt(sliderRedact.value, 10)
     };
 
     chrome.storage.local.set(newSettings, () => {
+      const lastError = chrome.runtime.lastError;
+      if (lastError) {
+        btnSaveSettings.textContent = 'Save Failed';
+        console.error('[AI Governance Popup] Could not save settings:', lastError.message);
+        setTimeout(() => { btnSaveSettings.textContent = 'Save Settings'; }, 2000);
+        return;
+      }
       const origText = btnSaveSettings.textContent;
       btnSaveSettings.textContent = '✓ Settings Saved!';
       btnSaveSettings.style.background = '#10b981';

@@ -29,6 +29,14 @@ async function testFileTextExtraction() {
   assert.strictEqual(txtResult.unscannable, false, 'TXT file should be scannable');
   assert.strictEqual(txtResult.text.includes('123-45-6789'), true, 'TXT text should extract SSN');
 
+  const csvResult = await extractTextFromFile({
+    name: 'employee_records.csv',
+    buffer: Buffer.from('name,email\nExample User,example@example.test', 'utf-8'),
+    type: 'text/csv'
+  });
+  assert.strictEqual(csvResult.unscannable, false, 'CSV file should be scannable');
+  assert.strictEqual(csvResult.text.includes('example@example.test'), true, 'CSV text should extract row content');
+
   // 2. Fail-Closed Image Check
   const imgResult = await extractTextFromFile({
     name: 'medical_scan.png',

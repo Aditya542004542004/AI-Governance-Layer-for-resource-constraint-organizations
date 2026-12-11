@@ -145,6 +145,10 @@ async function saveFileHashCache(cacheEntry) {
         fileName: cacheEntry.fileName || 'unknown_file',
         unscannable: Boolean(cacheEntry.unscannable),
         fixedFloorTriggered: Boolean(cacheEntry.fixedFloorTriggered),
+        policyFingerprint: cacheEntry.policyFingerprint || null,
+        timeoutDegraded: Boolean(cacheEntry.timeoutDegraded),
+        auditFlag: cacheEntry.auditFlag || null,
+        degradedMode: cacheEntry.degradedMode || null,
         cached: true
       };
 
@@ -168,6 +172,7 @@ async function saveFileHashCache(cacheEntry) {
  */
 async function logAuditRecord(record) {
   if (typeof indexedDB === 'undefined') {
+    console.error('[AI Governance] Audit record was not persisted because IndexedDB is unavailable.');
     return null;
   }
   try {
@@ -191,6 +196,9 @@ async function logAuditRecord(record) {
         fileSize: record.fileSize || 0,
         unscannable: Boolean(record.unscannable),
         fixedFloorTriggered: Boolean(record.fixedFloorTriggered),
+        timeoutDegraded: Boolean(record.timeoutDegraded),
+        degradedMode: record.degradedMode || null,
+        auditFlag: record.auditFlag || null,
         sourceType: record.sourceType || (record.fileName ? 'file_attachment' : 'prompt_submission'),
         latencyMs: record.latencyMs || 0
       };
@@ -244,7 +252,7 @@ async function getAuditRecords(limit = 100) {
     });
   } catch (err) {
     console.error('[AI Governance] getAuditRecords exception:', err);
-    return [];
+    throw err;
   }
 }
 
@@ -433,7 +441,7 @@ async function getConversationTurns(limit = 100) {
     });
   } catch (err) {
     console.error('[AI Governance] getConversationTurns exception:', err);
-    return [];
+    throw err;
   }
 }
 

@@ -119,18 +119,18 @@
           
           <div class="setting-row">
             <div class="setting-info">
-              <span class="setting-label">Enable Metadata Sync</span>
-              <span class="setting-desc">Sync anonymized metadata (timestamp, risk score, decision, category) to local Express backend.</span>
+              <span class="setting-label">Metadata Sync (Unavailable)</span>
+              <span class="setting-desc">Synchronization is not implemented. Governance records remain on this device.</span>
             </div>
             <label class="toggle-switch">
-              <input type="checkbox" id="toggle-sync">
+              <input type="checkbox" id="toggle-sync" disabled aria-label="Metadata sync unavailable">
               <span class="slider"></span>
             </label>
           </div>
 
-          <div id="sync-warning" class="warning-box hidden">
+          <div id="sync-warning" class="warning-box">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-            <span><strong>Privacy Guarantee:</strong> Raw prompt content is NEVER included in metadata sync payloads. Only category labels, risk scores, and decisions are transmitted.</span>
+            <span><strong>Unavailable:</strong> No remote or local metadata-sync service is configured, and no data is synchronized.</span>
           </div>
         </div>
 

@@ -6,6 +6,8 @@
  * on-device detection execution, and local IndexedDB audit logging.
  */
 
+let backgroundStartupError = null;
+
 // Load detection engines, policy layers, and local audit storage
 if (typeof importScripts !== 'undefined') {
   try {
@@ -19,6 +21,8 @@ if (typeof importScripts !== 'undefined') {
       'detectors/regex.js',
       'detectors/llm.js',
       'detectors/inbound-elicitation.js',
+      'lib/security-guard.js',
+      'lib/local-fallback.js',
       'engine/preprocess.js',
       'engine/risk-score.js',
       'engine/policy.js',
@@ -27,6 +31,7 @@ if (typeof importScripts !== 'undefined') {
       'storage/audit.js'
     );
   } catch (err) {
+    backgroundStartupError = err;
     console.error('[AI Governance] Background service worker failed to import script dependencies:', err);
   }
 } else if (typeof require !== 'undefined') {
@@ -40,13 +45,18 @@ if (typeof importScripts !== 'undefined') {
     Object.assign(globalThis, require('./detectors/regex.js'));
     Object.assign(globalThis, require('./detectors/llm.js'));
     Object.assign(globalThis, require('./detectors/inbound-elicitation.js'));
+    Object.assign(globalThis, require('./lib/security-guard.js'));
+    Object.assign(globalThis, require('./lib/local-fallback.js'));
     Object.assign(globalThis, require('./engine/preprocess.js'));
     Object.assign(globalThis, require('./engine/risk-score.js'));
     Object.assign(globalThis, require('./engine/policy.js'));
     Object.assign(globalThis, require('./engine/explain.js'));
     Object.assign(globalThis, require('./engine/anonymizer.js'));
     Object.assign(globalThis, require('./storage/audit.js'));
-  } catch (err) {}
+  } catch (err) {
+    backgroundStartupError = err;
+    console.error('[AI Governance] Background dependencies failed to load:', err);
+  }
 }
 
 // Default extension configuration settings stored in chrome.storage.local
@@ -65,11 +75,27 @@ const DEFAULT_SETTINGS = {
  */
 async function getExtensionSettings() {
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && typeof chrome.storage.local.get === 'function') {
-    return new Promise((resolve) => {
-      chrome.storage.local.get(DEFAULT_SETTINGS, (data) => resolve(data || DEFAULT_SETTINGS));
+    return new Promise((resolve, reject) => {
+      chrome.storage.local.get(DEFAULT_SETTINGS, (data) => {
+        const lastError = chrome.runtime && chrome.runtime.lastError;
+        if (lastError) {
+          reject(new Error(lastError.message || String(lastError)));
+          return;
+        }
+        const settings = { ...DEFAULT_SETTINGS, ...(data || {}), enableMetadataSync: false };
+        const blockThreshold = Number(settings.blockThreshold);
+        const redactThreshold = Number(settings.redactThreshold);
+        settings.blockThreshold = Number.isFinite(blockThreshold)
+          ? Math.max(0, Math.min(89, blockThreshold))
+          : DEFAULT_SETTINGS.blockThreshold;
+        settings.redactThreshold = Number.isFinite(redactThreshold)
+          ? Math.max(0, Math.min(settings.blockThreshold, redactThreshold))
+          : Math.min(settings.blockThreshold, DEFAULT_SETTINGS.redactThreshold);
+        resolve(settings);
+      });
     });
   }
-  return { ...DEFAULT_SETTINGS };
+  return { ...DEFAULT_SETTINGS, enableMetadataSync: false };
 }
 
 // Initialize settings on extension install
@@ -128,6 +154,11 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
     if (!message || !message.type) {
       return false;
     }
+
+  if (backgroundStartupError && message.type.startsWith('ANALYZE_')) {
+    sendResponse({ success: false, error: 'Background analysis dependencies failed to load.' });
+    return false;
+  }
 
   if (message.type === 'ANALYZE_PROMPT') {
     handleAnalyzePrompt(message.payload)
@@ -202,7 +233,11 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
   if (message.type === 'LOG_CONVERSATION_TURN') {
     if (typeof logConversationTurn === 'function') {
       logConversationTurn(message.payload || {})
-        .then(id => sendResponse({ success: true, data: { id } }))
+        .then(id => sendResponse({
+          success: id !== null,
+          data: { id },
+          error: id === null ? 'Conversation turn was not persisted.' : undefined
+        }))
         .catch(err => sendResponse({ success: false, error: err.message }));
     } else {
       sendResponse({ success: true, data: { id: null } });
@@ -230,7 +265,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
 
   if (message.type === 'CLEAR_AUDIT_LOGS') {
     clearAuditRecords()
-      .then(() => sendResponse({ success: true }))
+      .then(cleared => sendResponse({ success: Boolean(cleared) }))
       .catch(err => sendResponse({ success: false, error: err.message }));
     return true;
   }
@@ -254,6 +289,10 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
  * Handles end-to-end evaluation pipeline for an intercepted prompt text.
  */
 async function handleAnalyzePrompt(payload) {
+  if (backgroundStartupError) throw new Error('Background analysis dependencies failed to load.');
+  if (!payload || typeof payload.promptText !== 'string' || payload.promptText.trim().length === 0) {
+    throw new Error('Invalid or empty prompt supplied for security analysis.');
+  }
   const { promptText, destinationDomain = 'unknown' } = payload;
   const startTime = performance.now();
 
@@ -261,15 +300,22 @@ async function handleAnalyzePrompt(payload) {
   const settings = await getExtensionSettings();
 
   // 1. Run Regex Checks
-  let regexMatches = [];
-  if (settings.enableRegex !== false && typeof runRegexChecks === 'function') {
-    regexMatches = runRegexChecks(promptText);
+  if (typeof runRegexChecks !== 'function' || typeof filterMatchesForSettings !== 'function') {
+    throw new Error('Required fixed-floor Regex detector is unavailable.');
   }
+  const regexMatches = filterMatchesForSettings(runRegexChecks(promptText), settings);
 
   // 2. Run Local LLM Contextual Check (Gemini Nano)
   let llmResult = { sensitive: false, category: null, confidence: 0, skipped: true };
-  if (settings.enableLLM !== false && typeof runLLMCheck === 'function') {
+  if (settings.enableLLM !== false) {
+    if (typeof runLLMCheck !== 'function') throw new Error('Gemini Nano analysis module is unavailable.');
     llmResult = await runLLMCheck(promptText);
+  } else {
+    llmResult.degradedMode = 'regex-only';
+    llmResult.reason = 'Gemini Nano disabled in settings.';
+  }
+  if (llmResult.failed) {
+    throw new Error(llmResult.reason || 'Gemini Nano analysis failed unexpectedly.');
   }
 
   // 3. Compute Risk Score
@@ -296,6 +342,11 @@ async function handleAnalyzePrompt(payload) {
       redactThreshold: settings.redactThreshold
     }
   });
+  if (!policyResult || !['allow', 'redact', 'block'].includes(policyResult.action) ||
+      !Number.isFinite(policyResult.riskScore) || !Array.isArray(policyResult.reasons) ||
+      (policyResult.fixedFloorTriggered && policyResult.action !== 'block')) {
+    throw new Error('Policy engine returned an invalid governance decision.');
+  }
 
   // 5. Generate Explanation
   const explanation = generateExplanation(policyResult);
@@ -308,7 +359,7 @@ async function handleAnalyzePrompt(payload) {
     ...(llmResult && llmResult.sensitive ? [llmResult.category] : [])
   ].filter(Boolean);
 
-  await logAuditRecord({
+  const auditId = await logAuditRecord({
     timestamp: new Date().toISOString(),
     promptText: promptText,
     destinationDomain: destinationDomain,
@@ -321,8 +372,12 @@ async function handleAnalyzePrompt(payload) {
     fixedFloorTriggered: policyResult.fixedFloorTriggered,
     timeoutDegraded: Boolean(policyResult.timeoutDegraded),
     auditFlag: policyResult.auditFlag || null,
+    degradedMode: llmResult.degradedMode || policyResult.degradedMode || null,
     latencyMs: totalLatencyMs
   });
+  if (auditId === null || auditId === undefined) {
+    throw new Error('Local audit logging failed; prompt submission is blocked.');
+  }
 
   if (typeof logConversationTurn === 'function') {
     await logConversationTurn({
@@ -347,6 +402,8 @@ async function handleAnalyzePrompt(payload) {
     redactedText: policyResult.redactedText, // <--- Sent to content script
     fixedFloorTriggered: policyResult.fixedFloorTriggered,
     timeoutDegraded: Boolean(policyResult.timeoutDegraded),
+    degradedMode: llmResult.degradedMode || (policyResult.timeoutDegraded ? 'regex-only-timeout' : null),
+    auditLogged: true,
     auditFlag: policyResult.auditFlag || null,
     latencyMs: totalLatencyMs
   };
@@ -434,21 +491,28 @@ async function handleAnalyzeImageText(payload) {
       : extractedText;
 
   // 1. Run Regex Checks
-  let regexMatches = [];
-  if (settings.enableRegex !== false && typeof runRegexChecks === 'function' && cleanedText) {
-    regexMatches = runRegexChecks(cleanedText);
+  if (typeof runRegexChecks !== 'function' || typeof filterMatchesForSettings !== 'function') {
+    throw new Error('Required fixed-floor Regex detector is unavailable.');
   }
+  const regexMatches = cleanedText
+    ? filterMatchesForSettings(runRegexChecks(cleanedText), settings)
+    : [];
 
   // 2. Run Local LLM Contextual Check (Gemini Nano) with short-circuit and focused window
   let llmResult = { sensitive: false, category: null, confidence: 0, skipped: true };
-  const hasFixedFloorRegexHit = regexMatches.some(m => 
-    m.category === 'credit_card' || m.category === 'api_key' || m.category === 'national_id' || m.category === 'pin_passcode' || m.category === 'database_url'
-  );
+  const hasFixedFloorRegexHit = regexMatches.some(m => FIXED_FLOOR_CATEGORIES.has(m.category));
 
-  if (!hasFixedFloorRegexHit && settings.enableLLM !== false && typeof runLLMCheck === 'function' && cleanedText) {
+  if (!hasFixedFloorRegexHit && settings.enableLLM !== false && cleanedText) {
+    if (typeof runLLMCheck !== 'function') throw new Error('Gemini Nano analysis module is unavailable.');
     // Focus LLM input to the top 1500 characters (author metadata, headers, credential anchors) to prevent token bloat & timeouts
     const llmInput = cleanedText.length > 1500 ? cleanedText.slice(0, 1500) : cleanedText;
     llmResult = await runLLMCheck(llmInput);
+  } else if (settings.enableLLM === false) {
+    llmResult.degradedMode = 'regex-only';
+    llmResult.reason = 'Gemini Nano disabled in settings.';
+  }
+  if (llmResult.failed) {
+    throw new Error(llmResult.reason || 'Gemini Nano analysis failed unexpectedly.');
   }
 
   // 3. Compute Risk Score
@@ -475,6 +539,11 @@ async function handleAnalyzeImageText(payload) {
       redactThreshold: settings.redactThreshold
     }
   });
+  if (!policyResult || !['allow', 'redact', 'block'].includes(policyResult.action) ||
+      !Number.isFinite(policyResult.riskScore) || !Array.isArray(policyResult.reasons) ||
+      (policyResult.fixedFloorTriggered && policyResult.action !== 'block')) {
+    throw new Error('Policy engine returned an invalid image governance decision.');
+  }
 
   // 5. Generate Explanation
   const explanation = generateExplanation({ ...policyResult, fileName });
@@ -498,6 +567,9 @@ async function handleAnalyzeImageText(payload) {
       reasons: policyResult.reasons,
       categories: Array.from(new Set(categories)),
       fixedFloorTriggered: policyResult.fixedFloorTriggered,
+      degradedMode: llmResult.degradedMode || policyResult.degradedMode || null,
+      auditFlag: policyResult.auditFlag || null,
+      timeoutDegraded: Boolean(policyResult.timeoutDegraded),
       latencyMs: totalLatencyMs,
       sourceType: 'image_ocr',
       fileName: fileName,
@@ -515,6 +587,9 @@ async function handleAnalyzeImageText(payload) {
     fileName: fileName,
     sourceType: 'image_ocr',
     fixedFloorTriggered: policyResult.fixedFloorTriggered,
+    timeoutDegraded: Boolean(policyResult.timeoutDegraded),
+    auditFlag: policyResult.auditFlag || null,
+    degradedMode: llmResult.degradedMode || (policyResult.timeoutDegraded ? 'regex-only-timeout' : null),
     latencyMs: totalLatencyMs
   };
 }
@@ -681,9 +756,23 @@ async function handleAnalyzeImageFile(payload) {
  * Handles end-to-end evaluation pipeline for an attached file document.
  */
 async function handleAnalyzeFile(payload) {
+  if (backgroundStartupError) throw new Error('Background analysis dependencies failed to load.');
+  if (!payload || !payload.extractedData || typeof payload.extractedData !== 'object') {
+    throw new Error('Invalid file data supplied for security analysis.');
+  }
   const { extractedData = {}, destinationDomain = 'unknown' } = payload;
   const { fileName = 'unknown_file', text = '', chunks = [], unscannable = false, reason = '', isFolderOrDirectory = false } = extractedData;
   const startTime = performance.now();
+  const settings = await getExtensionSettings();
+  const policyFingerprint = JSON.stringify([
+    settings.enableRegex !== false,
+    settings.enableLLM !== false,
+    settings.userRole || 'engineering',
+    settings.blockThreshold,
+    settings.redactThreshold,
+    settings.roleWeights || null,
+    settings.destinationTrust || null
+  ]);
 
   // Directory container or virtual shelf item check (e.g. 'Downloads')
   if (isFolderOrDirectory || (fileName.toLowerCase() === 'downloads' && (!text || text.length === 0))) {
@@ -693,6 +782,7 @@ async function handleAnalyzeFile(payload) {
       fileName,
       explanation: 'Skipping directory or virtual container.',
       reasons: [],
+      regexMatches: [],
       isFolderOrDirectory: true,
       latencyMs: 1
     };
@@ -706,7 +796,7 @@ async function handleAnalyzeFile(payload) {
 
   if (fileHash && typeof getFileHashCache === 'function') {
     const cached = await getFileHashCache(fileHash);
-    if (cached) {
+    if (cached && cached.policyFingerprint === policyFingerprint) {
       console.log(`[AI Governance Perf] SHA-256 Cache Hit (< 5ms) for '${fileName}' (Hash: ${fileHash.substring(0, 8)}...). Returning cached decision.`);
       const totalLatencyMs = Math.round(performance.now() - startTime);
       return {
@@ -714,17 +804,22 @@ async function handleAnalyzeFile(payload) {
         riskScore: cached.riskScore,
         explanation: `[CACHED RESULT] ${cached.explanation || 'File evaluated previously.'}`,
         reasons: cached.reasons || [],
+        regexMatches: [],
         fileName: fileName,
         unscannable: cached.unscannable,
         fixedFloorTriggered: cached.fixedFloorTriggered,
+        degradedMode: cached.degradedMode || null,
+        timeoutDegraded: Boolean(cached.timeoutDegraded),
+        auditFlag: cached.auditFlag || null,
         cached: true,
         latencyMs: totalLatencyMs
       };
     }
   }
 
-  const settings = await getExtensionSettings();
-
+  if (typeof runRegexChecks !== 'function' || typeof filterMatchesForSettings !== 'function') {
+    throw new Error('Required fixed-floor Regex detector is unavailable.');
+  }
   let regexMatches = [];
   let chunkLLMResults = [];
 
@@ -756,14 +851,18 @@ async function handleAnalyzeFile(payload) {
       riskScore: policyResult.riskScore,
       explanation: explanation,
       reasons: policyResult.reasons,
+      regexMatches: [],
       fileName: fileName,
       unscannable: true,
       fixedFloorTriggered: policyResult.fixedFloorTriggered,
+      degradedMode: policyResult.degradedMode || null,
+      auditFlag: policyResult.auditFlag || null,
+      timeoutDegraded: Boolean(policyResult.timeoutDegraded),
       latencyMs: totalLatencyMs
     };
 
     if (fileHash && typeof saveFileHashCache === 'function') {
-      await saveFileHashCache({ hash: fileHash, ...result });
+      await saveFileHashCache({ hash: fileHash, ...result, policyFingerprint });
     }
 
     await logAuditRecord({
@@ -777,6 +876,9 @@ async function handleAnalyzeFile(payload) {
       reasons: policyResult.reasons,
       categories: ['unscannable_file'],
       fixedFloorTriggered: policyResult.fixedFloorTriggered,
+      degradedMode: policyResult.degradedMode || null,
+      auditFlag: policyResult.auditFlag || null,
+      timeoutDegraded: Boolean(policyResult.timeoutDegraded),
       latencyMs: totalLatencyMs
     });
 
@@ -784,15 +886,13 @@ async function handleAnalyzeFile(payload) {
   }
 
   // 1. Run Regex across full document text in ONE pass
-  if (settings.enableRegex !== false && typeof runRegexChecks === 'function' && text) {
-    regexMatches = runRegexChecks(text);
+  if (text) {
+    regexMatches = filterMatchesForSettings(runRegexChecks(text), settings);
   }
 
   // SHORT-CIRCUIT OPTIMIZATION: If full-text regex triggered a Fixed Floor category (Credit Card, API key, SSN, PIN),
   // stop processing immediately and return block decision without creating an LLM session!
-  const hasFixedFloorRegexHit = regexMatches.some(m => 
-    m.category === 'credit_card' || m.category === 'api_key' || m.category === 'national_id' || m.category === 'pin_passcode'
-  );
+  const hasFixedFloorRegexHit = regexMatches.some(m => FIXED_FLOOR_CATEGORIES.has(m.category));
 
   if (hasFixedFloorRegexHit) {
     console.log(`[AI Governance Perf] Short-circuit: Fixed Floor Regex match found in full document. Skipping LLM chunk processing.`);
@@ -830,7 +930,7 @@ async function handleAnalyzeFile(payload) {
     };
 
     if (fileHash && typeof saveFileHashCache === 'function') {
-      await saveFileHashCache({ hash: fileHash, ...result });
+      await saveFileHashCache({ hash: fileHash, ...result, policyFingerprint });
     }
 
     await logAuditRecord({
@@ -850,6 +950,10 @@ async function handleAnalyzeFile(payload) {
     return result;
   }
 
+  if (text.trim() && (!Array.isArray(chunks) || chunks.length === 0) && settings.enableLLM !== false) {
+    throw new Error('Document chunking failed; semantic inspection cannot proceed.');
+  }
+
   // 2. Run Local LLM across document chunks sequentially REUSING ONE SESSION
   if (settings.enableLLM !== false && Array.isArray(chunks) && chunks.length > 0) {
     if (typeof runMultiChunkLLMCheck === 'function') {
@@ -862,7 +966,22 @@ async function handleAnalyzeFile(payload) {
           if (chunkRes.sensitive && chunkRes.confidence >= 0.85) break;
         }
       }
+    } else {
+      throw new Error('Gemini Nano document analysis is unavailable.');
     }
+    if (chunkLLMResults.some(result => result && result.failed)) {
+      throw new Error('Gemini Nano document analysis failed unexpectedly.');
+    }
+  } else if (settings.enableLLM === false && chunks.length > 0) {
+    chunkLLMResults = [{
+      chunkIndex: -1,
+      sensitive: false,
+      category: null,
+      confidence: 0,
+      skipped: true,
+      degradedMode: 'regex-only',
+      reason: 'Gemini Nano disabled in settings.'
+    }];
   }
 
   // 3. Compute Combined Risk Score (MAX strategy)
@@ -883,6 +1002,11 @@ async function handleAnalyzeFile(payload) {
     riskAnalysis: riskAnalysis,
     customPolicyConfig: { blockThreshold: settings.blockThreshold, redactThreshold: settings.redactThreshold }
   });
+  if (!policyResult || !['allow', 'redact', 'block'].includes(policyResult.action) ||
+      !Number.isFinite(policyResult.riskScore) || !Array.isArray(policyResult.reasons) ||
+      (policyResult.fixedFloorTriggered && policyResult.action !== 'block')) {
+    throw new Error('Policy engine returned an invalid file governance decision.');
+  }
 
   // 5. Generate Explanation
   const explanation = generateExplanation({ ...policyResult, fileName });
@@ -902,11 +1026,15 @@ async function handleAnalyzeFile(payload) {
     regexMatches: regexMatches,
     chunkLLMResults: chunkLLMResults,
     fixedFloorTriggered: policyResult.fixedFloorTriggered,
+    timeoutDegraded: Boolean(policyResult.timeoutDegraded),
+    auditFlag: policyResult.auditFlag || null,
+    degradedMode: chunkLLMResults.find(result => result.degradedMode)?.degradedMode ||
+      (policyResult.timeoutDegraded ? 'regex-only-timeout' : null),
     latencyMs: totalLatencyMs
   };
 
   if (fileHash && text && text.trim().length > 0 && !unscannable && typeof saveFileHashCache === 'function') {
-    await saveFileHashCache({ hash: fileHash, ...result });
+    await saveFileHashCache({ hash: fileHash, ...result, policyFingerprint });
   }
 
   await logAuditRecord({
@@ -920,6 +1048,9 @@ async function handleAnalyzeFile(payload) {
     reasons: policyResult.reasons,
     categories: Array.from(new Set(categories)),
     fixedFloorTriggered: policyResult.fixedFloorTriggered,
+    timeoutDegraded: Boolean(policyResult.timeoutDegraded),
+    auditFlag: policyResult.auditFlag || null,
+    degradedMode: result.degradedMode,
     latencyMs: totalLatencyMs
   });
 
@@ -959,6 +1090,7 @@ async function handleAnalyzeBatchFiles(payload) {
       explanation: blockedFile.explanation,
       reasons: blockedFile.reasons,
       fileResults: phase1Results,
+      degradedMode: phase1Results.find(result => result.degradedMode)?.degradedMode || null,
       totalLatencyMs: Math.round(performance.now() - startTime)
     };
   }
@@ -972,12 +1104,14 @@ async function handleAnalyzeBatchFiles(payload) {
     explanation: phase1Results.map(r => `${r.fileName}: ${r.explanation}`).join(' | '),
     reasons: Array.from(new Set(phase1Results.flatMap(r => r.reasons || []))),
     fileResults: phase1Results,
+    degradedMode: phase1Results.find(result => result.degradedMode)?.degradedMode || null,
     totalLatencyMs: Math.round(performance.now() - startTime)
   };
 }
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
+    getExtensionSettings,
     handleAnalyzePrompt,
     handleAnalyzeInboundResponse,
     handleAnalyzeFile,

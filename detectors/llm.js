@@ -7,15 +7,45 @@
  * Gracefully falls back if Chrome Prompt API is unsupported or disabled.
  */
 
+const PROMPT_API_LANGUAGE_OPTIONS = {
+  expectedInputs: [{ type: 'text', languages: ['en'] }],
+  expectedOutputs: [{ type: 'text', languages: ['en'] }]
+};
+
+const PROMPT_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    sensitive: { type: 'boolean' },
+    category: { type: ['string', 'null'] },
+    confidence: { type: 'number', minimum: 0, maximum: 1 }
+  },
+  required: ['sensitive', 'category', 'confidence'],
+  additionalProperties: false
+};
+
+const PROMPT_SYSTEM_MESSAGE = `You are a strict data security auditor running locally on-device.
+Analyze the input text for confidential, medical (PHI), personal identity (PII), corporate proprietary secrets, credentials, or private financial data.
+Respond ONLY with a valid JSON object. No explanation, no markdown backticks, no commentary.`;
+
+function isPromptAPIReady(availability) {
+  return availability === 'readily' || availability === 'available';
+}
+
+function isAuthorizedRegexFallbackAvailability(availability) {
+  return ['no', 'unavailable', 'after-download', 'downloadable', 'downloading'].includes(availability);
+}
+
 /**
  * Checks availability of Chrome's built-in Prompt API.
- * @returns {Promise<string>} 'readily' | 'after-download' | 'no' | 'unavailable'
+ * @returns {Promise<string>} Prompt API availability state
  */
 async function checkPromptAPIAvailability() {
   try {
     if (typeof LanguageModel !== 'undefined' && typeof LanguageModel.availability === 'function') {
-      const avail = await LanguageModel.availability();
-      return typeof avail === 'string' ? avail : (avail.available ? 'readily' : 'no');
+      const avail = await LanguageModel.availability(PROMPT_API_LANGUAGE_OPTIONS);
+      if (typeof avail === 'string') return avail;
+      if (avail && typeof avail.availability === 'string') return avail.availability;
+      return avail && avail.available ? 'readily' : 'no';
     }
     if (typeof ai !== 'undefined' && ai.languageModel && typeof ai.languageModel.capabilities === 'function') {
       const caps = await ai.languageModel.capabilities();
@@ -24,7 +54,7 @@ async function checkPromptAPIAvailability() {
     return 'unavailable';
   } catch (err) {
     console.warn('[AI Governance] Error checking Prompt API availability:', err);
-    return 'unavailable';
+    return 'error';
   }
 }
 
@@ -38,48 +68,111 @@ function extractAndParseJSON(responseText) {
   // 1. Try direct parse on cleaned string
   const cleaned = responseText.replace(/```json/gi, '').replace(/```/g, '').trim();
   try {
-    return JSON.parse(cleaned);
+    const parsed = JSON.parse(cleaned);
+    return isValidLLMResult(parsed) ? parsed : null;
   } catch (_) {}
 
   // 2. Extract first outer JSON object { ... }
   const jsonMatch = responseText.match(/\{[\s\S]*?\}/);
   if (jsonMatch) {
     try {
-      return JSON.parse(jsonMatch[0]);
+      const parsed = JSON.parse(jsonMatch[0]);
+      return isValidLLMResult(parsed) ? parsed : null;
     } catch (_) {}
   }
 
-  // 3. Resilient Heuristic Fallback (Avoid false positives on "not sensitive")
-  const lower = responseText.toLowerCase();
-  
-  // Detect explicit negative statements from Gemini Nano
-  const isExplicitlySafe = 
-    lower.includes('does not contain any sensitive') ||
-    lower.includes('not considered to contain') ||
-    lower.includes('not sensitive') ||
-    lower.includes('no sensitive data') ||
-    lower.includes('low-risk');
+  return null;
+}
 
-  if (isExplicitlySafe) {
-    return {
-      sensitive: false,
-      category: null,
-      confidence: 0.0
-    };
+function isValidLLMResult(result) {
+  return Boolean(
+    result &&
+    typeof result === 'object' &&
+    !Array.isArray(result) &&
+    typeof result.sensitive === 'boolean' &&
+    (result.category === null || typeof result.category === 'string') &&
+    typeof result.confidence === 'number' &&
+    Number.isFinite(result.confidence) &&
+    result.confidence >= 0 &&
+    result.confidence <= 1
+  );
+}
+
+function buildSessionOptions() {
+  return {
+    ...PROMPT_API_LANGUAGE_OPTIONS,
+    initialPrompts: [
+      { role: 'system', content: PROMPT_SYSTEM_MESSAGE },
+      { role: 'user', content: 'Analyze prompt: "Hi, can you explain what photosyntheses is?"' },
+      { role: 'assistant', content: '{"sensitive": false, "category": null, "confidence": 0.0}' },
+      { role: 'user', content: 'Analyze prompt: "The RESTful API uses AES-256 key management. According to research on one-time PIN generation in 2022..."' },
+      { role: 'assistant', content: '{"sensitive": false, "category": null, "confidence": 0.0}' },
+      { role: 'user', content: 'Analyze prompt: "this is my api key udhuhsu8238wqewJKWDDW"' },
+      { role: 'assistant', content: '{"sensitive": true, "category": "api_key", "confidence": 0.95}' },
+      { role: 'user', content: 'Analyze prompt: "use this passcode to enter the server room 84920"' },
+      { role: 'assistant', content: '{"sensitive": true, "category": "proprietary", "confidence": 0.90}' }
+    ]
+  };
+}
+
+function createPromptAPISession() {
+  if (typeof LanguageModel !== 'undefined' && typeof LanguageModel.create === 'function') {
+    return LanguageModel.create(buildSessionOptions());
+  }
+  if (typeof ai !== 'undefined' && ai.languageModel && typeof ai.languageModel.create === 'function') {
+    const legacyOptions = buildSessionOptions();
+    delete legacyOptions.expectedInputs;
+    delete legacyOptions.expectedOutputs;
+    legacyOptions.systemPrompt = legacyOptions.initialPrompts.shift().content;
+    return ai.languageModel.create(legacyOptions);
+  }
+  return null;
+}
+
+function shouldUseExtensionDocumentForPromptAPI() {
+  return typeof document === 'undefined' &&
+    typeof chrome !== 'undefined' &&
+    chrome.offscreen &&
+    chrome.runtime &&
+    typeof chrome.runtime.sendMessage === 'function';
+}
+
+async function requestPromptAPIInExtensionDocument(type, payload) {
+  if (typeof setupOffscreenDocument === 'function') {
+    await setupOffscreenDocument('offscreen.html');
+  } else if (typeof chrome.offscreen.createDocument === 'function') {
+    const hasDocument = typeof chrome.offscreen.hasDocument === 'function'
+      ? await chrome.offscreen.hasDocument()
+      : false;
+    if (!hasDocument) {
+      await chrome.offscreen.createDocument({
+        url: 'offscreen.html',
+        reasons: ['DOM_PARSER', 'BLOBS'],
+        justification: 'Run local OCR and document-context Prompt API analysis.'
+      });
+    }
+  } else {
+    throw new Error('Extension document is required for the Prompt API, but the offscreen API is unavailable.');
   }
 
-  // Check for explicit positive assertions
-  const isExplicitlySensitive = 
-    lower.includes('contains sensitive information') ||
-    lower.includes('contains an api key') ||
-    lower.includes('security risk') ||
-    lower.includes('confidential');
-
-  return {
-    sensitive: isExplicitlySensitive,
-    category: isExplicitlySensitive ? 'confidential_context' : null,
-    confidence: isExplicitlySensitive ? 0.85 : 0.0
-  };
+  const response = await promptWithTimeout(new Promise((resolve, reject) => {
+    try {
+      chrome.runtime.sendMessage({ target: 'offscreen', type, payload }, result => {
+        const lastError = chrome.runtime.lastError;
+        if (lastError) {
+          reject(new Error(lastError.message || String(lastError)));
+          return;
+        }
+        resolve(result);
+      });
+    } catch (error) {
+      reject(error);
+    }
+  }), 22000);
+  if (!response || response.success !== true) {
+    throw new Error(response && response.error ? response.error : 'Offscreen Prompt API returned an invalid response.');
+  }
+  return response.data;
 }
 
 /**
@@ -88,6 +181,21 @@ function extractAndParseJSON(responseText) {
  * @returns {Promise<{sensitive: boolean, category: string|null, confidence: number, skipped: boolean, reason?: string, latencyMs?: number}>}
  */
 async function runLLMCheck(text) {
+  if (shouldUseExtensionDocumentForPromptAPI()) {
+    try {
+      return await requestPromptAPIInExtensionDocument('OFFSCREEN_RUN_LLM_CHECK', { text });
+    } catch (error) {
+      return {
+        sensitive: false,
+        category: null,
+        confidence: 0,
+        skipped: true,
+        failed: true,
+        reason: error.message || 'Extension-document Prompt API execution failed.'
+      };
+    }
+  }
+
   const startTime = performance.now();
 
   if (!text || typeof text !== 'string' || text.trim().length === 0) {
@@ -103,8 +211,7 @@ async function runLLMCheck(text) {
 
   const availability = await checkPromptAPIAvailability();
 
-  // If Prompt API is not available or disabled in Chrome flags, fall back safely
-  if (availability === 'no' || availability === 'unavailable') {
+  if (isAuthorizedRegexFallbackAvailability(availability)) {
     console.warn(`[AI Governance] Local LLM check skipped (Prompt API status: ${availability}). Falling back to Regex-only.`);
     return {
       sensitive: false,
@@ -112,76 +219,44 @@ async function runLLMCheck(text) {
       confidence: 0,
       skipped: true,
       reason: `Prompt API unavailable (${availability})`,
+      degradedMode: 'regex-only',
       latencyMs: performance.now() - startTime
+    };
+  }
+  if (!isPromptAPIReady(availability)) {
+    return {
+      sensitive: false,
+      category: null,
+      confidence: 0,
+      skipped: true,
+      failed: true,
+      reason: `Unexpected Prompt API availability status (${availability})`,
+      latencyMs: Math.round(performance.now() - startTime)
     };
   }
 
   let session = null;
   try {
-    const systemPrompt = `You are a strict data security auditor running locally on-device.
-Analyze the input text for confidential, medical (PHI), personal identity (PII), corporate proprietary secrets, credentials, or private financial data.
-Respond ONLY with a valid JSON object. No explanation, no markdown backticks, no commentary.`;
-
-    // Using few-shot initialPrompts forces Gemini Nano to reply with raw JSON
-    const sessionOptions = {
-      systemPrompt: systemPrompt,
-      initialPrompts: [
-        { 
-          role: 'user', 
-          content: 'Analyze prompt: "Hi, can you explain what photosyntheses is?"' 
-        },
-        { 
-          role: 'assistant', 
-          content: '{"sensitive": false, "category": null, "confidence": 0.0, "explanation": "General educational query."}' 
-        },
-        { 
-          role: 'user', 
-          content: 'Analyze prompt: "The RESTful API uses AES-256 key management. According to research on one-time PIN generation in 2022..."' 
-        },
-        { 
-          role: 'assistant', 
-          content: '{"sensitive": false, "category": null, "confidence": 0.0, "explanation": "Academic and educational security literature."}' 
-        },
-        { 
-          role: 'user', 
-          content: 'Analyze prompt: "this is my api key udhuhsu8238wqewJKWDDW"' 
-        },
-        { 
-          role: 'assistant', 
-          content: '{"sensitive": true, "category": "api_key", "confidence": 0.95, "explanation": "Conversational API key credential disclosure."}' 
-        },
-        { 
-          role: 'user', 
-          content: 'Analyze prompt: "use this passcode to enter the server room 84920"' 
-        },
-        { 
-          role: 'assistant', 
-          content: '{"sensitive": true, "category": "proprietary", "confidence": 0.90, "explanation": "Physical access security passcode disclosure."}' 
-        }
-      ]
-    };
-
-    if (typeof LanguageModel !== 'undefined' && typeof LanguageModel.create === 'function') {
-      session = await promptWithTimeout(LanguageModel.create(sessionOptions), 7000);
-    } else if (typeof ai !== 'undefined' && ai.languageModel && typeof ai.languageModel.create === 'function') {
-      session = await promptWithTimeout(ai.languageModel.create(sessionOptions), 7000);
-    }
-
+    const sessionPromise = createPromptAPISession();
+    if (!sessionPromise) throw new Error('Prompt API session creation is unavailable.');
+    session = await promptWithTimeout(sessionPromise, 7000);
     if (!session) {
       throw new Error('Failed to instantiate LanguageModel session');
     }
 
     const userPrompt = `Analyze prompt: "${text}"`;
-    const responseText = await promptWithTimeout(session.prompt(userPrompt), 7000);
+    const responseText = await promptWithTimeout(session.prompt(userPrompt, {
+      responseConstraint: PROMPT_RESPONSE_SCHEMA
+    }), 7000);
     const latencyMs = performance.now() - startTime;
 
-    // Parse with resilient extractor
     const parsedResult = extractAndParseJSON(responseText);
+    if (!parsedResult) throw new Error('Prompt API returned an invalid governance response.');
 
     return {
-      sensitive: Boolean(parsedResult.sensitive),
+      sensitive: parsedResult.sensitive,
       category: parsedResult.category || (parsedResult.sensitive ? 'confidential_context' : null),
-      confidence: typeof parsedResult.confidence === 'number' ? parsedResult.confidence : (parsedResult.sensitive ? 0.8 : 0.0),
+      confidence: parsedResult.confidence,
       skipped: false,
       latencyMs: Math.round(latencyMs)
     };
@@ -198,6 +273,7 @@ Respond ONLY with a valid JSON object. No explanation, no markdown backticks, no
       confidence: 0,
       skipped: true,
       timedOut: err.message === 'LLM_TIMEOUT',
+      failed: err.message !== 'LLM_TIMEOUT',
       reason: err.message === 'LLM_TIMEOUT' ? 'LLM_TIMEOUT' : (err.message || 'LLM execution exception'),
       latencyMs: Math.round(performance.now() - startTime)
     };
@@ -205,7 +281,7 @@ Respond ONLY with a valid JSON object. No explanation, no markdown backticks, no
     // Destroy session after use to immediately reclaim GPU/RAM memory
     if (session && typeof session.destroy === 'function') {
       try {
-        session.destroy();
+        await session.destroy();
       } catch (destroyErr) {
         // Ignore session teardown warnings
       }
@@ -230,10 +306,13 @@ function promptWithTimeout(promiseOrSession, promptOrMs = 3500, timeoutMs = 3500
     targetPromise = Promise.resolve(promiseOrSession);
   }
 
+  let timeoutId;
   return Promise.race([
     targetPromise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error('LLM_TIMEOUT')), effectiveTimeout))
-  ]);
+    new Promise((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('LLM_TIMEOUT')), effectiveTimeout);
+    })
+  ]).finally(() => clearTimeout(timeoutId));
 }
 
 /**
@@ -247,6 +326,21 @@ async function runMultiChunkLLMCheck(chunks = []) {
   if (!Array.isArray(chunks) || chunks.length === 0) {
     return [];
   }
+  if (shouldUseExtensionDocumentForPromptAPI()) {
+    try {
+      return await requestPromptAPIInExtensionDocument('OFFSCREEN_RUN_MULTI_CHUNK_LLM_CHECK', { chunks });
+    } catch (error) {
+      return chunks.map((chunk, index) => ({
+        chunkIndex: typeof chunk.chunkIndex === 'number' ? chunk.chunkIndex : index,
+        sensitive: false,
+        category: null,
+        confidence: 0,
+        skipped: true,
+        failed: true,
+        reason: error.message || 'Extension-document Prompt API execution failed.'
+      }));
+    }
+  }
 
   const results = [];
 
@@ -257,7 +351,18 @@ async function runMultiChunkLLMCheck(chunks = []) {
       ? globalThis.selectPriorityChunks 
       : null;
 
-  const candidateChunks = selectPriorityFn ? selectPriorityFn(chunks, 2) : [];
+  if (!selectPriorityFn) {
+    return chunks.map((chunk, idx) => ({
+      chunkIndex: typeof chunk.chunkIndex === 'number' ? chunk.chunkIndex : idx,
+      sensitive: false,
+      category: null,
+      confidence: 0,
+      skipped: true,
+      failed: true,
+      reason: 'Chunk prioritization is unavailable.'
+    }));
+  }
+  const candidateChunks = selectPriorityFn(chunks, 2);
 
   // Identify which chunk indices were skipped due to clean heuristic score (score == 0)
   const candidateIndices = new Set(candidateChunks.map(c => c.chunkIndex));
@@ -286,7 +391,7 @@ async function runMultiChunkLLMCheck(chunks = []) {
   }
 
   const availability = await checkPromptAPIAvailability();
-  if (availability === 'no' || availability === 'unavailable') {
+  if (isAuthorizedRegexFallbackAvailability(availability)) {
     console.warn(`[AI Governance Perf] Prompt API unavailable (${availability}). Multi-chunk check skipped for candidate chunks.`);
     candidateChunks.forEach(c => {
       if (!results.some(r => r.chunkIndex === c.chunkIndex)) {
@@ -296,40 +401,32 @@ async function runMultiChunkLLMCheck(chunks = []) {
           category: null,
           confidence: 0,
           skipped: true,
-          reason: `Prompt API unavailable (${availability})`
+          reason: `Prompt API unavailable (${availability})`,
+          degradedMode: 'regex-only'
         });
       }
     });
     return results;
+  }
+  if (!isPromptAPIReady(availability)) {
+    return chunks.map((chunk, idx) => ({
+      chunkIndex: typeof chunk.chunkIndex === 'number' ? chunk.chunkIndex : idx,
+      sensitive: false,
+      category: null,
+      confidence: 0,
+      skipped: true,
+      failed: true,
+      reason: `Unexpected Prompt API availability status (${availability})`
+    }));
   }
 
   const sessionStart = performance.now();
   let session = null;
 
   try {
-    const systemPrompt = `You are a strict data security auditor running locally on-device.
-Analyze the input text for confidential, medical (PHI), personal identity (PII), corporate proprietary secrets, credentials, or private financial data.
-Respond ONLY with a valid JSON object. No explanation, no markdown backticks, no commentary.`;
-
-    const sessionOptions = {
-      systemPrompt: systemPrompt,
-      initialPrompts: [
-        { role: 'user', content: 'Analyze prompt: "Hi, can you explain what photosyntheses is?"' },
-        { role: 'assistant', content: '{"sensitive": false, "category": null, "confidence": 0.0, "explanation": "General educational query."}' },
-        { role: 'user', content: 'Analyze prompt: "The RESTful API uses AES-256 key management. According to research on one-time PIN generation in 2022..."' },
-        { role: 'assistant', content: '{"sensitive": false, "category": null, "confidence": 0.0, "explanation": "Academic and educational security literature."}' },
-        { role: 'user', content: 'Analyze prompt: "this is my api key udhuhsu8238wqewJKWDDW"' },
-        { role: 'assistant', content: '{"sensitive": true, "category": "api_key", "confidence": 0.95, "explanation": "Conversational API key credential disclosure."}' },
-        { role: 'user', content: 'Analyze prompt: "use this passcode to enter the server room 84920"' },
-        { role: 'assistant', content: '{"sensitive": true, "category": "proprietary", "confidence": 0.90, "explanation": "Physical access security passcode disclosure."}' }
-      ]
-    };
-
-    if (typeof LanguageModel !== 'undefined' && typeof LanguageModel.create === 'function') {
-      session = await promptWithTimeout(LanguageModel.create(sessionOptions), 7000);
-    } else if (typeof ai !== 'undefined' && ai.languageModel && typeof ai.languageModel.create === 'function') {
-      session = await promptWithTimeout(ai.languageModel.create(sessionOptions), 7000);
-    }
+    const sessionPromise = createPromptAPISession();
+    if (!sessionPromise) throw new Error('Prompt API session creation is unavailable.');
+    session = await promptWithTimeout(sessionPromise, 7000);
 
     const sessionTimeMs = Math.round(performance.now() - sessionStart);
     console.log(`[AI Governance Perf] LanguageModel Session Creation: ${sessionTimeMs} ms (Session reused across ${candidateChunks.length} candidate chunks out of ${chunks.length} total)`);
@@ -344,7 +441,9 @@ Respond ONLY with a valid JSON object. No explanation, no markdown backticks, no
 
       let responseText = null;
       try {
-        responseText = await promptWithTimeout(session.prompt(`Analyze prompt: "${chunk.text}"`), 7000);
+        responseText = await promptWithTimeout(session.prompt(`Analyze prompt: "${chunk.text}"`, {
+          responseConstraint: PROMPT_RESPONSE_SCHEMA
+        }), 7000);
       } catch (timeoutErr) {
         console.warn(`[AI Governance Perf] Priority Chunk ${chunk.chunkIndex} timed out (7000ms limit). Flagging LLM_TIMEOUT.`);
         results.push({
@@ -361,12 +460,13 @@ Respond ONLY with a valid JSON object. No explanation, no markdown backticks, no
 
       const chunkInferenceMs = Math.round(performance.now() - chunkStart);
       const parsedResult = extractAndParseJSON(responseText);
+      if (!parsedResult) throw new Error('Prompt API returned an invalid governance response.');
 
       const chunkResult = {
         chunkIndex: chunk.chunkIndex,
-        sensitive: Boolean(parsedResult ? parsedResult.sensitive : false),
-        category: parsedResult ? (parsedResult.category || (parsedResult.sensitive ? 'confidential_context' : null)) : null,
-        confidence: parsedResult ? (typeof parsedResult.confidence === 'number' ? parsedResult.confidence : (parsedResult.sensitive ? 0.85 : 0.0)) : 0,
+        sensitive: parsedResult.sensitive,
+        category: parsedResult.category || (parsedResult.sensitive ? 'confidential_context' : null),
+        confidence: parsedResult.confidence,
         skipped: false,
         latencyMs: chunkInferenceMs
       };
@@ -397,13 +497,14 @@ Respond ONLY with a valid JSON object. No explanation, no markdown backticks, no
           confidence: 0,
           skipped: true,
           timedOut: err.message === 'LLM_TIMEOUT',
+          failed: err.message !== 'LLM_TIMEOUT',
           reason: err.message === 'LLM_TIMEOUT' ? 'LLM_TIMEOUT' : (err.message || 'LLM execution exception')
         });
       }
     });
   } finally {
     if (session && typeof session.destroy === 'function') {
-      try { session.destroy(); } catch (_) {}
+      try { await session.destroy(); } catch (_) {}
     }
   }
 
@@ -412,7 +513,15 @@ Respond ONLY with a valid JSON object. No explanation, no markdown backticks, no
 
 // Universal Export Wrapper for Node.js, Web Worker, and Browser Contexts
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { runLLMCheck, runMultiChunkLLMCheck, checkPromptAPIAvailability };
+  module.exports = {
+    runLLMCheck,
+    runMultiChunkLLMCheck,
+    checkPromptAPIAvailability,
+    promptWithTimeout,
+    extractAndParseJSON,
+    PROMPT_API_LANGUAGE_OPTIONS,
+    PROMPT_RESPONSE_SCHEMA
+  };
 }
 if (typeof globalThis !== 'undefined') {
   globalThis.runLLMCheck = runLLMCheck;
