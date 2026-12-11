@@ -32,7 +32,21 @@ function generateRedactedText(text, regexMatches = [], llmResult = {}) {
       const matchVal = match.match || match.value;
       if (matchVal) {
         const placeholder = `[REDACTED_${(match.category || 'DATA').toUpperCase()}]`;
-        result = result.split(matchVal).join(placeholder);
+        if (result.includes(matchVal)) {
+          result = result.split(matchVal).join(placeholder);
+        } else {
+          // Whitespace-tolerant fallback for OCR-repaired matches (e.g. "user @ domain . com")
+          const escapedParts = matchVal.split(/([@.\-_])/).map(part => {
+            if (/^[@.\-_]$/.test(part)) {
+              return `\\s*\\${part}\\s*`;
+            }
+            return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          });
+          try {
+            const tolerantRe = new RegExp(escapedParts.join(''), 'g');
+            result = result.replace(tolerantRe, placeholder);
+          } catch (_) {}
+        }
       }
     }
   }

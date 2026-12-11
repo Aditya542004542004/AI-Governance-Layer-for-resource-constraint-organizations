@@ -631,6 +631,46 @@ async function testJupyterAndDirectorySafety() {
   console.log('  ✓ Jupyter Notebook (.ipynb), Python (.py), and Directory Safety tests passed.');
 }
 
+async function testRegressionFixes() {
+  console.log('Testing Priority Anchor Selection, OCR Alignment, and Policy-Scoped Caching...');
+
+  // 1. H-LAAW Priority Anchor Selection: benign early mention must not shadow deep critical cluster
+  const pad = 'Routine operational telemetry log entry. '.repeat(60);
+  const multiAnchorDoc = `HEAD OVERVIEW\n${pad}\nQuarterly revenue review looks nominal.\n${pad}\nCONFIDENTIAL PASSWORD AND PRIVATE_KEY: super_secret_token_9988776655443322\n${pad}`;
+  const windows = buildLAAWWindows(multiAnchorDoc, 1500, 400);
+  assert.strictEqual(windows.length, 2, 'H-LAAW must still return 2 windows');
+  assert.strictEqual(windows[1].text.includes('CONFIDENTIAL PASSWORD'), true, 'H-LAAW must prioritize critical anchor cluster over earlier benign mention');
+
+  // 2. OCR-repaired redaction & bounding box alignment
+  const { generateRedactedText } = require('../engine/policy.js');
+  const { calculateRedactionBoxes } = require('../lib/ocr.js');
+  const spacedOcrInput = 'Contact admin @ vit . edu for keys';
+  const ocrMatches = runRegexChecks(spacedOcrInput);
+  assert.strictEqual(ocrMatches.some(m => m.category === 'email'), true, 'Regex must detect OCR-spaced email');
+  const redactedOcr = generateRedactedText(spacedOcrInput, ocrMatches, {});
+  assert.strictEqual(redactedOcr.includes('[REDACTED_EMAIL]'), true, 'Redaction must replace OCR-spaced email in original text');
+
+  const boxes = calculateRedactionBoxes(ocrMatches, {
+    words: [{ text: 'admin', bbox: { x0: 10, y0: 10, x1: 50, y1: 25 } }],
+    lines: [{ text: 'Contact admin @ vit . edu for keys', bbox: { x0: 10, y0: 10, x1: 200, y1: 25 } }]
+  });
+  assert.strictEqual(boxes.length > 0, true, 'Bounding box calculation must locate OCR-spaced email');
+
+  // 3. Batch fast-fail & per-file regexMatches preservation
+  const { handleAnalyzeBatchFiles } = require('../background.js');
+  const batchRes = await handleAnalyzeBatchFiles({
+    files: [
+      { extractedData: { fileName: 'clean.txt', text: 'Hello world safe note', chunks: [{ chunkIndex: 0, text: 'Hello world safe note' }], unscannable: false } },
+      { extractedData: { fileName: 'screenshot.png', text: 'Contact student@vit.edu for transcript', chunks: [{ chunkIndex: 0, text: 'Contact student@vit.edu for transcript' }], unscannable: false } }
+    ],
+    destinationDomain: 'chatgpt.com'
+  });
+  assert.strictEqual(batchRes.action, 'redact', 'Batch with email image must return redact');
+  assert.strictEqual(Array.isArray(batchRes.fileResults[1].regexMatches) && batchRes.fileResults[1].regexMatches.length > 0, true, 'Batch fileResults must preserve per-file regexMatches for redaction');
+
+  console.log('  ✓ Priority Anchor Selection, OCR Alignment, and Batch Regex Preservation tests passed.');
+}
+
 async function runAllFileGovernanceTests() {
   console.log('\n--- Running File Upload Governance Unit Tests ---');
   await testFileTextExtraction();
@@ -643,6 +683,7 @@ async function runAllFileGovernanceTests() {
   await testOnDeviceImageOcrGovernance();
   await testImageFileGovernancePipelineWithLLMOff();
   await testJupyterAndDirectorySafety();
+  await testRegressionFixes();
   console.log('--- All File Upload Governance Tests Passed Successfully! ---\n');
 }
 

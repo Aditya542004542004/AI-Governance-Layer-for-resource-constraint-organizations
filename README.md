@@ -52,15 +52,15 @@ This project implements a **privacy-first, plug-and-play Chrome Extension (Manif
 ## 🛠️ Tech Stack & Module Directory
 
 - **Manifest V3 Extension**: Vanilla JavaScript (ES6+), HTML5, CSS3.
-- **Interception Script**: `content.js` & `content.css` targeting `chatgpt.com`, `chat.openai.com`, `gemini.google.com`, and `claude.ai`.
-- **Structured Pattern Detector**: `detectors/regex.js` with Luhn algorithm validation.
-- **Contextual On-Device AI**: `detectors/llm.js` utilizing Chrome's `LanguageModel` Prompt API.
-- **Risk Scoring Engine**: `engine/risk-score.js` (Normalized 0–100 score incorporating role weights and domain trust multipliers).
-- **Two-Layer Policy Engine**: `engine/policy.js` (Fixed Security Floor + Admin Customizable threshold layer).
-- **Explanation Generator**: `engine/explain.js` (Transparent user next-step advice).
-- **Audit Storage**: `storage/audit.js` (Local browser IndexedDB `AIGovernanceDB`).
+- **Interception Script**: `content.js` & `content.css` targeting `chatgpt.com`, `chat.openai.com`, `gemini.google.com`, and `claude.ai` (outbound prompt/file/image pre-flight + inbound stream Reverse-DLP monitor).
+- **Structured Pattern Detector**: `detectors/regex.js` with Luhn, Indian PAN, ISO 13616 MOD-97 IBAN, and boundary-safe national ID validation.
+- **Contextual On-Device AI**: `detectors/llm.js` utilizing Chrome's `LanguageModel` Prompt API with single-session chunk reuse and Risk-Weighted Fail-Safe (RWFS) timeouts.
+- **Inbound Reverse-DLP Detector**: `detectors/inbound-elicitation.js` detecting AI solicitation of statutory IDs, credentials, and health records (DPDP Act 2023 & GDPR Art. 5).
+- **Offline File & WASM OCR Extractors**: `detectors/file-extract.js`, `lib/*.js`, `offscreen.html`/`offscreen.js`, and `vendor/tesseract/` for PDF, DOCX, XLSX, PPTX, IPYNB, plain-text/code, and CSP-isolated Tesseract.js image OCR + Canvas pixel redaction.
+- **Preprocessing, Scoring, Policy & Anonymizer**: `engine/preprocess.js` (H-LAAW & Top-K entropy triage), `engine/risk-score.js`, `engine/policy.js` (Fixed Security Floor + Admin layer), `engine/anonymizer.js` (deterministic synthetic dummy substitution), and `engine/explain.js`.
+- **Audit Storage**: `storage/audit.js` (Local browser IndexedDB `AIGovernanceDB` with SHA-256 deduplication cache and 14-day `ConversationSessions` retention pruning).
 - **Admin Popup UI**: `popup/popup.html`, `popup.css`, `popup.js` (Dark glassmorphism design).
-- **Evaluation Suite**: `eval/eval-runner.html`, `eval/eval-runner.js`, `eval/score.js`, `eval/test-set.json`.
+- **Evaluation Suite**: `eval/eval-runner.html`, `eval/eval-runner.js`, `eval/verification-dashboard.html`, `eval/score.js`, `eval/test-set.json`.
 
 ---
 
@@ -86,10 +86,11 @@ This project implements a **privacy-first, plug-and-play Chrome Extension (Manif
 
 ## 🧪 Testing & Research Evaluation Suite
 
-### 1. Run Automated Unit Tests
-To verify regex rules, Luhn algorithm accuracy, and fixed security floor immutability:
+### 1. Run Automated Unit & Feature Verification Tests
+To verify regex rules, Luhn/PAN/IBAN validation, fixed security floor immutability, file/OCR governance, synthetic anonymization, and bidirectional Reverse-DLP:
 ```bash
-node test/run-tests.js
+npm test
+npm run verify
 ```
 
 ### 2. Run Standalone Regex Metrics Benchmark
@@ -111,5 +112,5 @@ To benchmark **Regex-Only** vs **Hybrid Regex + On-Device Gemini Nano**:
 ## 🔬 Research & Ethics Disclosure & Scope Limitations
 
 - **Synthetic Dataset**: All 50 prompts in `eval/test-set.json` are 100% synthetic, generated solely for academic evaluation. No real personal identities, actual credit cards, live API credentials, or real medical records were used.
-- **Fail-Closed Image & Unscannable File Guardrail (Documented Limitation)**: Plain image files (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`), encrypted PDFs, and unrecognized binary formats cannot be text-extracted without heavy OCR worker models. To prevent heavy OCR resource overhead and guarantee zero data leaks, the system enforces a **Fail-Closed Security Guardrail**: unscannable attachments trigger an immediate security policy alert (`BLOCK` or `WARN` with a clear explanation) rather than silently allowing unverified files.
-- **Scope Limitations**: Prototype evaluation targets major web AI chat clients (ChatGPT, Gemini, Claude). File text extraction supports `.txt`, `.csv`, `.json`, `.md`, `.pdf`, `.docx`, and `.xlsx` fully offline. On-device LLM latency depends on local hardware capabilities.
+- **On-Device WASM OCR & Fail-Closed Guardrail**: Image attachments (`.png`, `.jpg`, `.jpeg`, `.webp`) are scanned 100% offline via Tesseract.js WebAssembly inside a CSP-isolated Extension Offscreen Document (`offscreen.html`), with optional Canvas pixel blackout redaction (`redactImageFile`). Corrupted images, encrypted PDFs, and unrecognized binary formats trigger a **Fail-Closed Security Guardrail** (`BLOCK`) rather than silently allowing unverified files.
+- **Scope Limitations**: Prototype evaluation targets major web AI chat clients (ChatGPT, Gemini, Claude). Offline file extraction supports plain text/code/config (`.txt`, `.csv`, `.json`, `.md`, `.env`, `.py`, `.ipynb`, etc.), `.pdf`, `.docx`, `.xlsx`, `.pptx`, and raster images via local OCR. On-device LLM and OCR latency depend on local hardware capabilities. (Note: the `scratch/` directory contains development archives and ad-hoc test scripts not required at extension runtime.)

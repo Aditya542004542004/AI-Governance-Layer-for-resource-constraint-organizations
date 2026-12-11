@@ -242,15 +242,46 @@ function buildLAAWWindows(text, headLimit = 1500, windowRadius = 400) {
   });
 
   // Anchor Locus Search across text outside document head
+  // Score all distinct anchor regions beyond headLimit so an early benign keyword cannot shadow a deeper secret cluster
+  const HIGH_CRITICALITY_ANCHOR = /\b(?:api[_-]?key|secret|password|passcode|token|credentials|database_url|credit[_-]?card|ssn|social[_-]?security|private[_-]?key|confidential|proprietary|classified|privileged|diagnosis|biopsy|oncology|merger|acquisition|acquire|insider|layoff)\b/i;
+
   let bestMatchIndex = -1;
+  let bestScore = -1;
+  let lastEvaluatedCenter = -Infinity;
   let match;
 
   GOVERNANCE_ANCHOR_REGEX.lastIndex = 0;
   while ((match = GOVERNANCE_ANCHOR_REGEX.exec(cleanText)) !== null) {
     const matchIdx = match.index;
-    if (matchIdx > headLimit) {
-      bestMatchIndex = matchIdx + Math.floor(match[0].length / 2);
-      break; // Select the first high-priority governance anchor outside head
+    if (matchIdx <= headLimit) continue;
+
+    const candidateCenter = matchIdx + Math.floor(match[0].length / 2);
+    // Skip redundant scoring of overlapping hits within the same window radius
+    if (candidateCenter - lastEvaluatedCenter < Math.floor(windowRadius / 2)) {
+      continue;
+    }
+    lastEvaluatedCenter = candidateCenter;
+
+    const winStart = Math.max(0, candidateCenter - windowRadius);
+    const winEnd = Math.min(cleanText.length, candidateCenter + windowRadius);
+    const winText = cleanText.substring(winStart, winEnd);
+
+    let score = 1;
+    if (HIGH_CRITICALITY_ANCHOR.test(match[0])) {
+      score += 5;
+    }
+    // Count distinct governance keywords inside this window
+    const localAnchors = winText.match(/\b(?:acquire|acquisition|merger|valuation|ebitda|revenue|insider|layoff|restructure|termination|severance|compensation|salary|equity|nda|confidential|proprietary|classified|privileged|internal\s+only|do\s+not\s+distribute|diagnosis|patient|biopsy|relapse|oncology|prescription|api[_-]?key|secret|password|passcode|token|credentials|database_url|credit[_-]?card|ssn|social[_-]?security)\b/gi);
+    if (localAnchors) {
+      score += Math.min(10, new Set(localAnchors.map(a => a.toLowerCase())).size * 2);
+    }
+    if (hasHighEntropyTokens(winText, 16, 4.2)) {
+      score += 4;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestMatchIndex = candidateCenter;
     }
   }
 

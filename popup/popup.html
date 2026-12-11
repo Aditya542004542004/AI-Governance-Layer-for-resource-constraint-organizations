@@ -110,27 +110,16 @@
           </div>
         </div>
 
-        <!-- Optional Sync Card -->
+        <!-- Local Privacy Architecture Card -->
         <div class="card warning-card">
           <div class="card-header-with-badge">
-            <h2 class="card-title warning-title">Metadata-Only Remote Sync</h2>
-            <span class="badge warning-badge">Optional</span>
-          </div>
-          
-          <div class="setting-row">
-            <div class="setting-info">
-              <span class="setting-label">Enable Metadata Sync</span>
-              <span class="setting-desc">Sync anonymized metadata (timestamp, risk score, decision, category) to local Express backend.</span>
-            </div>
-            <label class="toggle-switch">
-              <input type="checkbox" id="toggle-sync">
-              <span class="slider"></span>
-            </label>
+            <h2 class="card-title warning-title">On-Device Privacy Architecture</h2>
+            <span class="badge warning-badge">100% Local</span>
           </div>
 
-          <div id="sync-warning" class="warning-box hidden">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-            <span><strong>Privacy Guarantee:</strong> Raw prompt content is NEVER included in metadata sync payloads. Only category labels, risk scores, and decisions are transmitted.</span>
+          <div class="warning-box">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span><strong>Zero Network Egress:</strong> All prompt/file scanning, OCR, Gemini Nano inference, and IndexedDB audit logs stay 100% on this device with zero external telemetry.</span>
           </div>
         </div>
 

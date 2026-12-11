@@ -141,6 +141,7 @@ async function saveFileHashCache(cacheEntry) {
         timestamp: cacheEntry.timestamp || new Date().toISOString(),
         explanation: cacheEntry.explanation || '',
         reasons: cacheEntry.reasons || [],
+        regexMatches: Array.isArray(cacheEntry.regexMatches) ? cacheEntry.regexMatches : [],
         categories: cacheEntry.categories || [],
         fileName: cacheEntry.fileName || 'unknown_file',
         unscannable: Boolean(cacheEntry.unscannable),

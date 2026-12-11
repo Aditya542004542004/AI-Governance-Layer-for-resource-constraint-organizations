@@ -327,32 +327,71 @@
       });
     } else if (message.type === 'ANALYZE_FILE' || message.type === 'ANALYZE_BATCH_FILES') {
       const payload = message.payload || {};
-      const files = payload.files || [payload];
-      const firstData = (files[0] && files[0].extractedData) ? files[0].extractedData : (files[0] || {});
-      const { fileName = 'file', text = '', unscannable = false, reason = '' } = firstData;
+      const destinationDomain = payload.destinationDomain || 'unknown';
+      const rawFiles = Array.isArray(payload.files) ? payload.files : [payload];
+      const filesToAnalyze = rawFiles.filter(f => {
+        const d = (f && f.extractedData) ? f.extractedData : (f || {});
+        return !d.isFolderOrDirectory && !(d.fileName?.toLowerCase() === 'downloads' && (d.fileSize === 0 || !d.text));
+      });
 
-      const regexMatches = typeof runRegexChecks === 'function' ? runRegexChecks(text) : [];
-      
-      const riskAnalysis = typeof calculateRiskScore === 'function' ? calculateRiskScore({
-        regexMatches, unscannable, destinationDomain: payload.destinationDomain || 'unknown'
-      }) : { score: unscannable ? 85 : 0 };
+      if (filesToAnalyze.length === 0) {
+        callback({
+          success: true,
+          data: { action: 'allow', riskScore: 0, fileResults: [], reasons: [], explanation: 'No scannable files.', totalLatencyMs: 0 }
+        });
+        return;
+      }
 
-      const policyResult = typeof evaluatePolicy === 'function' ? evaluatePolicy({
-        regexMatches, unscannable, fileName, unscannableReason: reason, riskAnalysis
-      }) : { action: unscannable ? 'block' : 'allow', riskScore: riskAnalysis.score, reasons: [] };
+      const fileResults = filesToAnalyze.map((fileItem) => {
+        const d = (fileItem && fileItem.extractedData) ? fileItem.extractedData : (fileItem || {});
+        const { fileName = 'file', text = '', unscannable = false, reason = '' } = d;
+        const regexMatches = (!unscannable && typeof runRegexChecks === 'function' && text) ? runRegexChecks(text) : [];
+        const riskAnalysis = typeof calculateRiskScore === 'function'
+          ? calculateRiskScore({ regexMatches, unscannable, destinationDomain })
+          : { score: unscannable ? 85 : (regexMatches.length > 0 ? 85 : 0) };
+        const policyResult = typeof evaluatePolicy === 'function'
+          ? evaluatePolicy({ regexMatches, unscannable, fileName, unscannableReason: reason, riskAnalysis })
+          : { action: (unscannable || regexMatches.length > 0) ? 'block' : 'allow', riskScore: riskAnalysis.score, reasons: [] };
+        const explanation = typeof generateExplanation === 'function'
+          ? generateExplanation({ ...policyResult, fileName })
+          : 'File governance decision applied.';
+        return {
+          action: policyResult.action,
+          riskScore: policyResult.riskScore,
+          explanation,
+          reasons: policyResult.reasons || [],
+          regexMatches,
+          fileName
+        };
+      });
 
-      const explanation = typeof generateExplanation === 'function' ? generateExplanation({ ...policyResult, fileName }) : 'File governance decision applied.';
+      const blockedFile = fileResults.find(r => r.action === 'block');
+      const requiresRedact = fileResults.some(r => r.action === 'redact');
+      const overallAction = blockedFile ? 'block' : (requiresRedact ? 'redact' : 'allow');
+      const maxRiskScore = Math.max(...fileResults.map(r => r.riskScore || 0), 0);
 
       callback({
         success: true,
         data: {
-          action: policyResult.action,
-          riskScore: policyResult.riskScore,
-          explanation: explanation,
-          reasons: policyResult.reasons || [],
-          fileName: fileName,
-          fileResults: [{ action: policyResult.action, riskScore: policyResult.riskScore, fileName }]
+          action: overallAction,
+          riskScore: maxRiskScore,
+          explanation: blockedFile ? blockedFile.explanation : fileResults.map(r => `${r.fileName}: ${r.explanation}`).join(' | '),
+          reasons: blockedFile ? blockedFile.reasons : Array.from(new Set(fileResults.flatMap(r => r.reasons || []))),
+          fileName: (blockedFile || fileResults[0]).fileName,
+          regexMatches: (blockedFile || fileResults[0]).regexMatches || [],
+          fileResults
         }
+      });
+    } else if (message.type === 'ANALYZE_IMAGE_FILE') {
+      const { fileName = 'image.png' } = message.payload || {};
+      callback({
+        success: false,
+        error: `Offscreen OCR service unavailable for '${fileName}'. Enforcing Fail-Closed policy.`
+      });
+    } else if (message.type === 'PERFORM_IMAGE_OCR') {
+      callback({
+        success: false,
+        error: 'Offscreen OCR service unavailable in current context.'
       });
     } else if (message.type === 'ANALYZE_IMAGE_TEXT') {
       const { extractedText = '', fileName = 'image.png', destinationDomain = 'unknown' } = message.payload || {};
@@ -421,6 +460,8 @@
         await logConversationTurn(message.payload || {}).catch(() => {});
       }
       callback({ success: true, data: {} });
+    } else {
+      callback({ success: false, error: `Unsupported fallback message type: ${message.type}` });
     }
   }
 
@@ -931,7 +972,14 @@
 
         if (!response || !response.success) {
           console.error('[AI Governance] Error analyzing batch files:', response?.error);
-          dispatchOriginalFileAttach(files, targetElement, eventType);
+          showGovernanceModal({
+            action: 'block',
+            fileName: files.map(f => f.name).join(', '),
+            riskScore: 90,
+            explanation: 'Security inspection for batch file upload encountered an error. Enforcing Fail-Closed security.',
+            reasons: [response?.error || 'Security inspection service communication error.'],
+            onDismiss: () => {}
+          });
           return;
         }
 
@@ -959,13 +1007,18 @@
             reasons: data.reasons || redactFile.reasons,
             onRedactAndResend: async () => {
               const processedFiles = [];
-              for (const fItem of extractedFilesData) {
+              for (let idx = 0; idx < extractedFilesData.length; idx++) {
+                const fItem = extractedFilesData[idx];
                 const f = fItem.file;
                 const extData = fItem.extractedData || {};
+                const matchedResult = (fileResults.length === extractedFilesData.length ? fileResults[idx] : null)
+                  || fileResults.find(r => r.fileName === f.name)
+                  || {};
+                const matchesForFile = matchedResult.regexMatches || data.regexMatches || [];
                 if (isImageFile(f) && extData.sourceType === 'image_ocr' && typeof redactImageFile === 'function') {
                   showStatusChip(`[Blacking out sensitive text in ${f.name}...]`);
                   try {
-                    const sanitized = await redactImageFile(f, data.regexMatches || [], extData.ocrResult || {});
+                    const sanitized = await redactImageFile(f, matchesForFile, extData.ocrResult || {});
                     processedFiles.push(sanitized);
                   } catch (_) {
                     processedFiles.push(f);

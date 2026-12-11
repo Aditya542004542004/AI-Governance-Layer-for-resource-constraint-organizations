@@ -55,9 +55,24 @@ const DEFAULT_SETTINGS = {
   enableLLM: true,
   userRole: 'engineering',
   blockThreshold: 75,
-  redactThreshold: 45,
-  enableMetadataSync: false
+  redactThreshold: 45
 };
+
+// All regex categories governed by the immutable Fixed Security Floor (layer 1)
+const FIXED_FLOOR_REGEX_CATEGORIES = new Set([
+  'credit_card',
+  'api_key',
+  'private_key',
+  'jwt_token',
+  'cvv_code',
+  'pin_passcode',
+  'national_id',
+  'database_url'
+]);
+
+function hasFixedFloorRegexMatch(regexMatches = []) {
+  return Array.isArray(regexMatches) && regexMatches.some(m => FIXED_FLOOR_REGEX_CATEGORIES.has(m.category));
+}
 
 /**
  * Safely fetches user settings from chrome.storage.local or returns default configuration.
@@ -441,9 +456,7 @@ async function handleAnalyzeImageText(payload) {
 
   // 2. Run Local LLM Contextual Check (Gemini Nano) with short-circuit and focused window
   let llmResult = { sensitive: false, category: null, confidence: 0, skipped: true };
-  const hasFixedFloorRegexHit = regexMatches.some(m => 
-    m.category === 'credit_card' || m.category === 'api_key' || m.category === 'national_id' || m.category === 'pin_passcode' || m.category === 'database_url'
-  );
+  const hasFixedFloorRegexHit = hasFixedFloorRegexMatch(regexMatches);
 
   if (!hasFixedFloorRegexHit && settings.enableLLM !== false && typeof runLLMCheck === 'function' && cleanedText) {
     // Focus LLM input to the top 1500 characters (author metadata, headers, credential anchors) to prevent token bloat & timeouts
@@ -698,10 +711,20 @@ async function handleAnalyzeFile(payload) {
     };
   }
 
+  const settings = await getExtensionSettings();
+
   // 1. Cryptographic File Deduplication (SHA-256 Cache Check < 5ms)
-  // ONLY hash valid non-empty extracted text content (NEVER fall back to fileName!)
-  const fileHash = (text && typeof text === 'string' && text.trim().length > 0 && !unscannable) 
-    ? await computeSHA256Hash(text) 
+  // Keyed on non-empty extracted text PLUS active policy/role/domain context so policy changes never serve stale decisions
+  const policyFingerprint = JSON.stringify({
+    role: settings.userRole || 'engineering',
+    block: settings.blockThreshold,
+    redact: settings.redactThreshold,
+    regex: settings.enableRegex !== false,
+    llm: settings.enableLLM !== false,
+    domain: destinationDomain
+  });
+  const fileHash = (text && typeof text === 'string' && text.trim().length > 0 && !unscannable)
+    ? await computeSHA256Hash(`${text}\n__POLICY__:${policyFingerprint}`)
     : null;
 
   if (fileHash && typeof getFileHashCache === 'function') {
@@ -714,6 +737,7 @@ async function handleAnalyzeFile(payload) {
         riskScore: cached.riskScore,
         explanation: `[CACHED RESULT] ${cached.explanation || 'File evaluated previously.'}`,
         reasons: cached.reasons || [],
+        regexMatches: cached.regexMatches || [],
         fileName: fileName,
         unscannable: cached.unscannable,
         fixedFloorTriggered: cached.fixedFloorTriggered,
@@ -722,8 +746,6 @@ async function handleAnalyzeFile(payload) {
       };
     }
   }
-
-  const settings = await getExtensionSettings();
 
   let regexMatches = [];
   let chunkLLMResults = [];
@@ -788,11 +810,9 @@ async function handleAnalyzeFile(payload) {
     regexMatches = runRegexChecks(text);
   }
 
-  // SHORT-CIRCUIT OPTIMIZATION: If full-text regex triggered a Fixed Floor category (Credit Card, API key, SSN, PIN),
+  // SHORT-CIRCUIT OPTIMIZATION: If full-text regex triggered any Fixed Floor category,
   // stop processing immediately and return block decision without creating an LLM session!
-  const hasFixedFloorRegexHit = regexMatches.some(m => 
-    m.category === 'credit_card' || m.category === 'api_key' || m.category === 'national_id' || m.category === 'pin_passcode'
-  );
+  const hasFixedFloorRegexHit = hasFixedFloorRegexMatch(regexMatches);
 
   if (hasFixedFloorRegexHit) {
     console.log(`[AI Governance Perf] Short-circuit: Fixed Floor Regex match found in full document. Skipping LLM chunk processing.`);
