@@ -413,7 +413,7 @@ async function logConversationTurn(record) {
  */
 async function getConversationTurns(limit = 100) {
   if (typeof indexedDB === 'undefined') {
-    return [];
+    throw new Error('IndexedDB is unavailable; conversation history could not be retrieved.');
   }
   try {
     const db = await initAuditDB();

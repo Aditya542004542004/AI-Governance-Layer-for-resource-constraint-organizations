@@ -1,4 +1,4 @@
-# Browser-Based AI Governance Layer
+# SENTINEDGE — Browser-Based AI Governance Layer
 
 > **Privacy-First, On-Device Guardrails for Enterprise AI Chat Tools**  
 > *Final-Year Computer Engineering Project & Research Paper Prototype*
@@ -115,7 +115,7 @@ To benchmark **Regex-Only** vs **Hybrid Regex + On-Device Gemini Nano**:
 ## 🔬 Research & Ethics Disclosure & Scope Limitations
 
 - **Synthetic Dataset**: All 50 prompts in `eval/test-set.json` are 100% synthetic, generated solely for academic evaluation. No real personal identities, actual credit cards, live API credentials, or real medical records were used.
-- **Fail-Closed Image & Unscannable File Guardrail**: Images are screened using on-device OCR in the extension offscreen document. OCR errors, encrypted PDFs, and unrecognized binary formats are treated as unscannable and blocked; a visual-only image is allowed only after OCR completes successfully. Sensitive image redaction must produce a distinct verified sanitized image or the original remains blocked.
+- **Fail-Closed Image, File & Audit Guardrail**: Images are screened using on-device OCR in the extension offscreen document. OCR or extraction errors, encrypted PDFs, unrecognized binary formats, and failed local audit writes cannot authorize an upload. A visual-only image is allowed only after OCR completes successfully. Sensitive image redaction must paint at least one verified blackout box and produce a distinct sanitized image or the original remains blocked.
 - **Metadata Sync**: Not implemented. No remote backend or synchronization endpoint is configured; settings and audit data remain local.
 - **Scope Limitations**: Prototype evaluation targets major web AI chat clients (ChatGPT, Gemini, Claude). Offline extraction is implemented for text/CSV and common document formats including PDF, DOCX, XLSX, and PPTX; image screening uses local OCR. Unsupported, encrypted, or unscannable inputs fail closed. On-device model execution remains dependent on Chrome/device support.
 

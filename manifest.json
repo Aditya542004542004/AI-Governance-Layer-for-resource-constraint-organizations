@@ -1,8 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "AI Governance Layer",
+  "name": "SENTINEDGE",
   "version": "1.0.0",
-  "description": "Privacy-first, on-device Chrome extension governing employee prompt submissions to AI chat tools using hybrid regex and Gemini Nano on-device AI.",
+  "description": "SENTINEDGE — on-device AI governance and privacy guardrails for enterprise prompt and file submissions.",
+  "icons": {
+    "16": "assets/sentinedge-icon-16.png",
+    "32": "assets/sentinedge-icon-32.png",
+    "48": "assets/sentinedge-icon-48.png",
+    "128": "assets/sentinedge-icon-128.png"
+  },
   "permissions": [
     "storage",
     "activeTab",
@@ -51,7 +57,13 @@
   ],
   "action": {
     "default_popup": "popup/popup.html",
-    "default_title": "AI Governance Dashboard"
+    "default_title": "SENTINEDGE — AI Governance",
+    "default_icon": {
+      "16": "assets/sentinedge-icon-16.png",
+      "32": "assets/sentinedge-icon-32.png",
+      "48": "assets/sentinedge-icon-48.png",
+      "128": "assets/sentinedge-icon-128.png"
+    }
   },
   "web_accessible_resources": [
     {
@@ -63,7 +75,8 @@
         "eval/eval-runner.js",
         "eval/verification-dashboard.html",
         "eval/verification-dashboard.js",
-        "eval/test-set.json"
+        "eval/test-set.json",
+        "assets/fonts/*"
       ],
       "matches": [
         "<all_urls>"

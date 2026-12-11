@@ -175,20 +175,6 @@ async function extractTextFromFile(fileInput) {
   const ext = fileName.split('.').pop().toLowerCase();
   const mimeType = (fileInput.type || '').toLowerCase();
 
-  // 0. Directory Container or Virtual Shelf Item Check (e.g. 'Downloads')
-  if ((!fileName.includes('.') && fileSize === 0) || fileName.toLowerCase() === 'downloads') {
-    return {
-      fileName,
-      fileType: 'directory',
-      fileSize: 0,
-      text: '',
-      pages: [],
-      chunks: [],
-      unscannable: false,
-      isFolderOrDirectory: true
-    };
-  }
-
   // 1. Unscannable Guardrail Check (Images, Audio, Binary, Compressed archives)
   const unscannableExts = [
     'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'zip', 'tar', 'gz', '7z', 'rar', 'bz2',
@@ -334,20 +320,6 @@ async function extractTextFromFile(fileInput) {
     };
 
   } catch (err) {
-    const isNotFoundOrDir = err.name === 'NotFoundError' || err.message?.includes('could not be found');
-    if (isNotFoundOrDir) {
-      console.warn(`[AI Governance] Skipped directory or unreadable virtual container: ${fileName}`);
-      return {
-        fileName,
-        fileType: ext || 'directory',
-        fileSize: 0,
-        text: '',
-        pages: [],
-        chunks: [],
-        unscannable: false,
-        isFolderOrDirectory: true
-      };
-    }
     console.error(`[AI Governance] Error extracting text from ${fileName}:`, err);
     return {
       fileName,

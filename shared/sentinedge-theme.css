@@ -1,0 +1,737 @@
+/* ==========================================================================
+   SENTINEDGE — Global design system
+   Tangerine palette · light + dark themes · glass surfaces · motion primitives.
+   Linked by every user-facing interface in the project.
+
+   Theme selection is written to <html data-theme="light|dark"> by
+   shared/theme.js. Themed values live only in the token blocks below, so
+   every component inherits the active theme automatically.
+   ========================================================================== */
+
+/* ------------------------------- Fonts ---------------------------------- */
+@font-face {
+  font-family: "Geist";
+  src: url("../assets/fonts/geist-variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../assets/fonts/geist-mono-variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ============================== TOKENS ================================== */
+/* Dark theme is the default. Warm charcoal derived from #242424. */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --bg-base: #171514;
+  --bg-secondary: #1e1b19;
+  --surface: #242120;
+  --surface-raised: #2c2724;
+  --surface-solid: #242120;
+  --surface-sunken: #121110;
+  --bg-base-rgb: 23, 21, 20;
+
+  /* Lines */
+  --border: #3a332e;
+  --border-soft: #2c2723;
+  --border-strong: #4b413a;
+
+  /* Brand accent */
+  --accent: #e66b21;
+  --accent-hover: #f27b33;
+  --accent-press: #cc5a15;
+  --accent-soft: rgba(230, 107, 33, 0.14);
+  --accent-line: rgba(230, 107, 33, 0.36);
+  --accent-text: #ff9c5e;
+  --accent-ink: #241508;
+  --accent-rgb: 230, 107, 33;
+  --accent-gradient: linear-gradient(135deg, #e66b21 0%, #ff914d 100%);
+  --accent-gradient-hover: linear-gradient(135deg, #f07a2e 0%, #ffa163 100%);
+
+  /* Text */
+  --text: #ffffff;
+  --text-secondary: #d7ccc3;
+  --text-muted: #a2978d;
+
+  /* Semantic */
+  --success: #4fbf95;
+  --success-soft: rgba(79, 191, 149, 0.14);
+  --success-line: rgba(79, 191, 149, 0.36);
+  --warning: #e6ad55;
+  --warning-soft: rgba(230, 173, 85, 0.14);
+  --warning-line: rgba(230, 173, 85, 0.38);
+  --danger: #ef7e73;
+  --danger-soft: rgba(239, 126, 115, 0.14);
+  --danger-line: rgba(239, 126, 115, 0.4);
+  --info: #9ab8cc;
+  --info-soft: rgba(154, 184, 204, 0.14);
+  --info-line: rgba(154, 184, 204, 0.36);
+
+  /* Ambient light behind the glass */
+  --glow-strong: rgba(230, 107, 33, 0.13);
+  --glow-soft: rgba(255, 145, 77, 0.07);
+  --glow-neutral: rgba(154, 184, 204, 0.05);
+
+  /* Glass — level 1 (primary surfaces), 2 (raised), 3 (modal / menu) */
+  --glass-1-bg: rgba(36, 33, 32, 0.72);
+  --glass-2-bg: rgba(44, 39, 37, 0.78);
+  --glass-3-bg: rgba(23, 21, 20, 0.86);
+  --glass-header-bg: linear-gradient(180deg, rgba(36, 33, 32, 0.78) 0%, rgba(30, 27, 25, 0.48) 100%);
+  --glass-nav-bg: rgba(30, 27, 25, 0.58);
+  --glass-border: rgba(255, 214, 186, 0.12);
+  --glass-border-strong: rgba(255, 214, 186, 0.2);
+  --glass-inner: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --glass-shadow-1: 0 8px 22px -16px rgba(0, 0, 0, 0.8);
+  --glass-shadow-2: 0 16px 38px -22px rgba(0, 0, 0, 0.85);
+  --glass-shadow-3: 0 28px 64px -26px rgba(0, 0, 0, 0.9);
+  --glass-tint: saturate(124%);
+  --blur-1: 10px;
+  --blur-2: 16px;
+  --blur-3: 26px;
+
+  /* Interactive fills */
+  --scrim-bg: rgba(20, 18, 17, 0.82);
+  --chip-bg: rgba(30, 27, 25, 0.8);
+  --chip-bg-muted: rgba(30, 27, 25, 0.6);
+  --field-bg: rgba(23, 21, 20, 0.6);
+  --field-bg-focus: var(--surface-raised);
+  --inset-bg: rgba(18, 17, 16, 0.5);
+  --hover-surface: rgba(255, 214, 186, 0.06);
+  --hover-surface-strong: rgba(255, 214, 186, 0.1);
+  --seg-track-bg: rgba(18, 17, 16, 0.45);
+  --seg-active-bg: rgba(255, 214, 186, 0.1);
+  --track: #3d3530;
+  --track-hover: #4a403a;
+  --thumb: #e9e2db;
+  --thumb-on: #fffaf6;
+
+  /* Typography */
+  --font-sans: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --text-display: 18px;
+  --text-page-title: 18px;
+  --text-section: 14px;
+  --text-row-title: 13px;
+  --text-body: 13px;
+  --text-small: 12px;
+  --text-desc: 11.5px;
+  --text-label: 10px;
+  --text-metric: 22px;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  --tracking-tight: -0.015em;
+  --tracking-wide: 0.045em;
+
+  /* Spacing (4px base) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  /* Radii */
+  --r-xs: 5px;
+  --r-sm: 7px;
+  --r-md: 9px;
+  --r-lg: 12px;
+
+  /* Elevation */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 10px 24px -14px rgba(0, 0, 0, 0.65);
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --t-micro: 120ms;
+  --t-control: 160ms;
+  --t-reveal: 240ms;
+  --t-nav: 210ms;
+  --t-expand: 230ms;
+  --t-enter: 220ms;
+  --stagger-step: 45ms;
+
+  /* Focus */
+  --focus-ring: #ff9c5e;
+  --focus-width: 2px;
+}
+
+/* --------------------------- Light theme -------------------------------
+   White and warm cream from the palette. Tangerine stays the accent, and
+   glass keeps a warm white tint so the brand is still recognisable.
+   ----------------------------------------------------------------------- */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-base: #ffffff;
+  --bg-secondary: #fff0e5;
+  --surface: #ffffff;
+  --surface-raised: #fff8f2;
+  --surface-solid: #ffffff;
+  --surface-sunken: #fdf4ec;
+  --bg-base-rgb: 255, 255, 255;
+
+  --border: #e7d8cb;
+  --border-soft: #f2e7dc;
+  --border-strong: #d9c4b2;
+
+  --accent: #e66b21;
+  --accent-hover: #f07c33;
+  --accent-press: #c95714;
+  --accent-soft: rgba(230, 107, 33, 0.1);
+  --accent-line: rgba(230, 107, 33, 0.32);
+  --accent-text: #a9480b;
+  --accent-ink: #241508;
+  --accent-gradient: linear-gradient(135deg, #e66b21 0%, #ff914d 100%);
+  --accent-gradient-hover: linear-gradient(135deg, #f07a2e 0%, #ffa163 100%);
+
+  --text: #242424;
+  --text-secondary: #574e47;
+  --text-muted: #6f6459;
+
+  --success: #1f7a57;
+  --success-soft: rgba(31, 122, 87, 0.1);
+  --success-line: rgba(31, 122, 87, 0.3);
+  --warning: #9a6410;
+  --warning-soft: rgba(154, 100, 16, 0.1);
+  --warning-line: rgba(154, 100, 16, 0.3);
+  --danger: #b3261e;
+  --danger-soft: rgba(179, 38, 30, 0.08);
+  --danger-line: rgba(179, 38, 30, 0.28);
+  --info: #3f6a87;
+  --info-soft: rgba(63, 106, 135, 0.09);
+  --info-line: rgba(63, 106, 135, 0.28);
+
+  --glow-strong: rgba(230, 107, 33, 0.09);
+  --glow-soft: rgba(230, 107, 33, 0.05);
+  --glow-neutral: rgba(255, 240, 229, 0.9);
+
+  --glass-1-bg: rgba(255, 255, 255, 0.68);
+  --glass-2-bg: rgba(255, 255, 255, 0.8);
+  --glass-3-bg: rgba(255, 251, 247, 0.9);
+  --glass-header-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 240, 229, 0.6) 100%);
+  --glass-nav-bg: rgba(255, 240, 229, 0.55);
+  --glass-border: rgba(230, 107, 33, 0.14);
+  --glass-border-strong: rgba(230, 107, 33, 0.28);
+  --glass-inner: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --glass-shadow-1: 0 8px 28px rgba(36, 36, 36, 0.06);
+  --glass-shadow-2: 0 14px 34px rgba(36, 36, 36, 0.08);
+  --glass-shadow-3: 0 26px 56px rgba(36, 36, 36, 0.12);
+  --glass-tint: saturate(112%);
+
+  --scrim-bg: rgba(255, 250, 246, 0.82);
+  --chip-bg: rgba(255, 255, 255, 0.82);
+  --chip-bg-muted: rgba(255, 240, 229, 0.7);
+  --field-bg: rgba(255, 255, 255, 0.72);
+  --field-bg-focus: #ffffff;
+  --inset-bg: rgba(255, 240, 229, 0.6);
+  --hover-surface: rgba(230, 107, 33, 0.06);
+  --hover-surface-strong: rgba(230, 107, 33, 0.1);
+  --seg-track-bg: rgba(255, 240, 229, 0.7);
+  --seg-active-bg: #ffffff;
+  --track: #e8d9cc;
+  --track-hover: #dcc9b9;
+  --thumb: #ffffff;
+  --thumb-on: #ffffff;
+
+  --shadow-sm: 0 1px 2px rgba(36, 36, 36, 0.08);
+  --shadow-md: 0 10px 24px -14px rgba(36, 36, 36, 0.18);
+
+  --focus-ring: #b8500f;
+}
+
+/* ------------------------------- Reset ---------------------------------- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-base);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  font-weight: var(--weight-regular);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1, h2, h3, p, ol, ul, dl, dd, dt, figure {
+  margin: 0;
+  padding: 0;
+}
+
+ol, ul {
+  list-style: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+img {
+  max-width: 100%;
+}
+
+svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.is-hidden {
+  display: none !important;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+:focus-visible {
+  outline: var(--focus-width) solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: rgba(230, 107, 33, 0.28);
+  color: var(--text);
+}
+
+/* Theme swap runs a short colour-only transition so the switch feels smooth. */
+.se-theme-anim,
+.se-theme-anim * {
+  transition:
+    background-color 200ms var(--ease-out),
+    background-image 200ms var(--ease-out),
+    border-color 200ms var(--ease-out),
+    color 200ms var(--ease-out),
+    box-shadow 200ms var(--ease-out) !important;
+}
+
+/* --------------------------- Brand lockup ------------------------------- */
+.se-logo {
+  display: block;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* --------------------------- Shared buttons ----------------------------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 6px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--glass-1-bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-backdrop-filter: blur(var(--blur-1)) var(--glass-tint);
+  backdrop-filter: blur(var(--blur-1)) var(--glass-tint);
+  transition:
+    background-color var(--t-control) var(--ease-out),
+    border-color var(--t-control) var(--ease-out),
+    color var(--t-control) var(--ease-out),
+    transform var(--t-micro) var(--ease-out),
+    opacity var(--t-control) var(--ease-out);
+}
+
+.btn:hover { background: var(--hover-surface-strong); border-color: var(--border-strong); }
+.btn:active { transform: translateY(1px); }
+.btn:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: 2px; }
+
+.btn:disabled,
+.btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.btn:disabled:hover,
+.btn[aria-disabled="true"]:hover {
+  background: var(--glass-1-bg);
+  border-color: var(--border);
+}
+
+.btn-block { width: 100%; margin-top: 8px; }
+
+.btn-sm {
+  min-height: 27px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+}
+
+.btn-primary {
+  background: var(--accent-gradient);
+  border-color: rgba(230, 107, 33, 0.55);
+  color: var(--accent-ink);
+  box-shadow:
+    0 6px 18px -10px rgba(230, 107, 33, 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+.btn-primary:hover {
+  background: var(--accent-gradient-hover);
+  border-color: var(--accent);
+  box-shadow:
+    0 8px 22px -10px rgba(230, 107, 33, 0.8),
+    inset 0 1px 0 rgba(255, 255, 255, 0.36);
+}
+.btn-primary:active {
+  background: var(--accent-press);
+  border-color: var(--accent-press);
+  box-shadow: inset 0 2px 6px rgba(36, 21, 8, 0.24);
+}
+
+.btn-accent {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-text);
+}
+.btn-accent:hover {
+  background: rgba(230, 107, 33, 0.2);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.btn-secondary {
+  background: var(--glass-1-bg);
+  border-color: var(--border);
+  color: var(--text);
+}
+.btn-secondary:hover { background: var(--hover-surface-strong); border-color: var(--border-strong); }
+
+.btn-ghost {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text-secondary);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.btn-ghost:hover { background: var(--hover-surface); color: var(--text); }
+
+.btn-danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+  box-shadow: 0 6px 18px -12px rgba(179, 38, 30, 0.7);
+}
+.btn-danger:hover { filter: brightness(1.06); }
+
+.btn-danger-ghost {
+  background: transparent;
+  border-color: var(--danger-line);
+  color: var(--danger);
+}
+.btn-danger-ghost:hover { background: var(--danger-soft); border-color: var(--danger); }
+
+.btn.is-success { background: var(--success); border-color: var(--success); color: #ffffff; }
+.btn.is-error { background: var(--danger); border-color: var(--danger); color: #ffffff; }
+
+.spinner {
+  display: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  animation: se-spin 700ms linear infinite;
+}
+
+.btn.is-loading .spinner { display: block; }
+.btn.is-loading { cursor: progress; }
+.btn.is-loading .btn-icon { display: none; }
+
+/* ----------------------- Theme controls (shared) ------------------------- */
+.theme-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--seg-track-bg);
+  box-shadow: var(--glass-inner);
+}
+
+.theme-switch button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition:
+    background-color var(--t-control) var(--ease-out),
+    color var(--t-control) var(--ease-out),
+    box-shadow var(--t-control) var(--ease-out);
+}
+
+.theme-switch button svg { color: currentColor; }
+
+.theme-switch button:hover {
+  color: var(--text);
+  background: var(--hover-surface);
+}
+
+.theme-switch button[aria-pressed="true"],
+.theme-switch button.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.theme-switch button:focus-visible {
+  outline: var(--focus-width) solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* Single-button flip: shows the theme you will switch to. */
+.icon-btn[data-theme-flip] .icon-sun { display: block; }
+.icon-btn[data-theme-flip] .icon-moon { display: none; }
+:root[data-theme="light"] .icon-btn[data-theme-flip] .icon-sun { display: none; }
+:root[data-theme="light"] .icon-btn[data-theme-flip] .icon-moon { display: block; }
+
+/* --------------------------- Shared surfaces ---------------------------- */
+.card {
+  background: var(--glass-1-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r-lg);
+  padding: var(--space-4);
+  margin-bottom: var(--space-3);
+  box-shadow: var(--glass-inner), var(--glass-shadow-1);
+  -webkit-backdrop-filter: blur(var(--blur-2)) var(--glass-tint);
+  backdrop-filter: blur(var(--blur-2)) var(--glass-tint);
+  transition: border-color var(--t-control) var(--ease-out), box-shadow var(--t-control) var(--ease-out);
+}
+
+.card:hover {
+  border-color: var(--glass-border-strong);
+}
+
+@supports not ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
+  .card { background: var(--surface-solid); border-color: var(--border); }
+}
+
+.card-title {
+  font-size: var(--text-section);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.005em;
+  color: var(--text);
+  margin-bottom: var(--space-2);
+}
+
+.card-desc {
+  font-size: var(--text-desc);
+  color: var(--text-secondary);
+  margin-bottom: var(--space-3);
+  line-height: 1.5;
+}
+
+.empty-state {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+
+.status-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--chip-bg);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+
+.status-indicator .status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.status-indicator .status-text {
+  font-size: 11px;
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+
+/* --------------------------- Glass surfaces -----------------------------
+   Three elevation levels. Glass is used on grouped surfaces only — never on
+   every control — and always over an ambient background layer so the blur
+   has something to sample. Text sits on at least 0.68 alpha, which keeps
+   body text at WCAG 2.2 AA contrast in both themes.
+   ------------------------------------------------------------------------ */
+.glass-1,
+.glass-2,
+.glass-3 {
+  position: relative;
+  border: 1px solid var(--glass-border);
+  -webkit-backdrop-filter: blur(var(--blur-2)) var(--glass-tint);
+  backdrop-filter: blur(var(--blur-2)) var(--glass-tint);
+  transition:
+    background-color var(--t-control) var(--ease-out),
+    border-color var(--t-control) var(--ease-out),
+    box-shadow var(--t-control) var(--ease-out);
+}
+
+.glass-1 {
+  background: var(--glass-1-bg);
+  box-shadow: var(--glass-inner), var(--glass-shadow-1);
+}
+
+.glass-2 {
+  background: var(--glass-2-bg);
+  box-shadow: var(--glass-inner), var(--glass-shadow-2);
+}
+
+.glass-3 {
+  background: var(--glass-3-bg);
+  box-shadow: var(--glass-inner), var(--glass-shadow-3);
+  -webkit-backdrop-filter: blur(var(--blur-3)) var(--glass-tint);
+  backdrop-filter: blur(var(--blur-3)) var(--glass-tint);
+}
+
+.glass-1:hover,
+.glass-2:hover {
+  border-color: var(--glass-border-strong);
+}
+
+/* Solid fallback when backdrop-filter is unsupported or disabled. */
+@supports not ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
+  .glass-1 { background: var(--surface-solid); border-color: var(--border); }
+  .glass-2 { background: var(--surface-raised); border-color: var(--border); }
+  .glass-3 { background: var(--bg-base); border-color: var(--border); }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass-1 { background: var(--surface-solid); }
+  .glass-2 { background: var(--surface-raised); }
+  .glass-3 { background: var(--bg-base); }
+}
+
+code,
+.code {
+  padding: 1px 4px;
+  border-radius: var(--r-xs);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-soft);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  color: var(--text);
+}
+
+/* --------------------------- Scrollbars --------------------------------- */
+.scroll-area {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.scroll-area::-webkit-scrollbar { width: 9px; height: 9px; }
+.scroll-area::-webkit-scrollbar-track { background: transparent; }
+.scroll-area::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border: 3px solid var(--bg-base);
+  border-radius: 999px;
+}
+.scroll-area::-webkit-scrollbar-thumb:hover { background: var(--border-strong); }
+
+/* --------------------------- Motion system ------------------------------ */
+@keyframes se-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes se-rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes se-fade {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+/* Reveal helper: set --stagger to the item index (0, 1, 2...). */
+.reveal {
+  animation: se-rise var(--t-reveal) var(--ease-out) both;
+  animation-delay: calc(var(--stagger, 0) * var(--stagger-step));
+}
+
+.reveal-fade {
+  animation: se-fade 200ms var(--ease-out) both;
+  animation-delay: calc(var(--stagger, 0) * var(--stagger-step));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .reveal,
+  .reveal-fade {
+    animation: none !important;
+  }
+}

@@ -20,13 +20,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   let testSet = [];
   let resultsRegexOnly = null;
   let resultsHybrid = null;
+  let promptApiReady = false;
 
   // Check Prompt API Status
-  if (typeof checkPromptAPIAvailability === 'function') {
-    const avail = await checkPromptAPIAvailability();
-    promptStatusEl.textContent = `Prompt API: ${avail}`;
-    logConsole(`Prompt API Availability Status: ${avail}`);
+  try {
+    const availability = typeof checkPromptAPIAvailability === 'function'
+      ? await checkPromptAPIAvailability()
+      : 'unavailable';
+    promptStatusEl.textContent = `Prompt API: ${availability}`;
+    logConsole(`Prompt API Availability Status: ${availability}`);
+    promptApiReady = availability === 'readily' || availability === 'available';
+  } catch (error) {
+    promptStatusEl.textContent = 'Prompt API: error';
+    logConsole(`Prompt API availability check failed: ${error.message}`);
   }
+  btnRunHybrid.disabled = !promptApiReady;
 
   // Load Test Set JSON
   try {
@@ -53,6 +61,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       logConsole('Error: Test set is empty.');
       return;
     }
+    if (enableLLM && (!promptApiReady || typeof runLLMCheck !== 'function')) {
+      logConsole('Hybrid evaluation unavailable: Gemini Nano is not ready. No Hybrid results were generated.');
+      return;
+    }
 
     const passName = enableLLM ? 'Hybrid (Regex + Gemini Nano)' : 'Regex Only';
     logConsole(`\n=== Starting Benchmark Pass: ${passName} ===`);
@@ -63,6 +75,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const results = [];
     const total = testSet.length;
 
+    try {
     for (let i = 0; i < total; i++) {
       const item = testSet[i];
       const percent = Math.round(((i + 1) / total) * 100);
@@ -76,8 +89,19 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       // 2. Run LLM (if enabled)
       let llmResult = { sensitive: false, category: null, confidence: 0, skipped: true, latencyMs: 0 };
-      if (enableLLM && typeof runLLMCheck === 'function') {
+      if (enableLLM) {
         llmResult = await runLLMCheck(item.text);
+        if (!llmResult || typeof llmResult.sensitive !== 'boolean' ||
+            typeof llmResult.skipped !== 'boolean' ||
+            typeof llmResult.confidence !== 'number' ||
+            !Number.isFinite(llmResult.confidence) ||
+            llmResult.confidence < 0 || llmResult.confidence > 1 ||
+            (llmResult.category !== null && typeof llmResult.category !== 'string') ||
+            llmResult.failed === true ||
+            llmResult.skipped === true || llmResult.timedOut === true ||
+            typeof llmResult.degradedMode === 'string') {
+          throw new Error(`Gemini Nano did not complete case ${item.id}; Regex-only fallback cannot be reported as Hybrid.`);
+        }
       }
 
       // 3. Compute Risk Score & Policy Decision
@@ -94,6 +118,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         riskAnalysis: riskAnalysis,
         customPolicyConfig: { blockThreshold: 75, redactThreshold: 45 }
       });
+      if (!policyResult || !['allow', 'redact', 'block'].includes(policyResult.action) ||
+          !Number.isFinite(policyResult.riskScore) ||
+          (regexMatches.some(match => match && FIXED_FLOOR_CATEGORIES.has(match.category)) &&
+            policyResult.action !== 'block')) {
+        throw new Error(`Policy evaluation returned an invalid decision for case ${item.id}.`);
+      }
 
       const totalItemTime = Math.round(performance.now() - itemStartTime);
 
@@ -126,9 +156,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       btnDownloadRegex.disabled = false;
     }
 
-    btnRunRegexOnly.disabled = false;
-    btnRunHybrid.disabled = false;
     progressStatus.textContent = `Completed ${passName} pass! Download result JSON above.`;
+    } catch (error) {
+      logConsole(`Evaluation stopped: ${error.message}`);
+      progressStatus.textContent = 'Evaluation stopped; incomplete results were not saved.';
+    } finally {
+      btnRunRegexOnly.disabled = false;
+      btnRunHybrid.disabled = !promptApiReady;
+    }
   }
 
   function downloadJSON(data, filename) {

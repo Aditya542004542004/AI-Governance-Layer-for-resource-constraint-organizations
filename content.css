@@ -1,91 +1,209 @@
-/* content.css - Styling for inline AI Governance prompts & modal alerts */
+/* ==========================================================================
+   content.css — SentinEdge in-page governance modal and advisories
 
+   Injected into third-party pages (ChatGPT, Gemini, Claude). It never styles
+   the host page: every rule is scoped to a SentinEdge class, and theme values
+   live on the SentinEdge elements themselves (data-theme="light|dark").
+   ========================================================================== */
+
+@font-face {
+  font-family: "Geist";
+  src: url("assets/fonts/geist-variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("assets/fonts/geist-mono-variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+/* --------------------------- Theme values (dark) -------------------------
+   Set only on the outer SentinEdge surfaces; children inherit, so the light
+   block below can override a whole subtree with one attribute.
+   ------------------------------------------------------------------------ */
+.ai-gov-modal-overlay,
+.ai-gov-status-chip,
+.ai-gov-inbound-banner {
+  --ag-surface: rgba(36, 33, 32, 0.92);
+  --ag-surface-2: #2c2724;
+  --ag-inset: rgba(23, 21, 20, 0.62);
+  --ag-border: rgba(255, 214, 186, 0.14);
+  --ag-border-strong: rgba(255, 214, 186, 0.26);
+  --ag-inner: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --ag-text: #ffffff;
+  --ag-text-2: #d7ccc3;
+  --ag-text-muted: #a2978d;
+  --ag-accent: #e66b21;
+  --ag-accent-hover: #f27b33;
+  --ag-accent-text: #ff9c5e;
+  --ag-accent-ink: #241508;
+  --ag-accent-soft: rgba(230, 107, 33, 0.16);
+  --ag-accent-line: rgba(230, 107, 33, 0.4);
+  --ag-accent-gradient: linear-gradient(135deg, #e66b21 0%, #ff914d 100%);
+  --ag-danger: #ef7e73;
+  --ag-danger-soft: rgba(239, 126, 115, 0.14);
+  --ag-danger-line: rgba(239, 126, 115, 0.42);
+  --ag-warning: #e6ad55;
+  --ag-warning-soft: rgba(230, 173, 85, 0.14);
+  --ag-warning-line: rgba(230, 173, 85, 0.38);
+  --ag-track: #3d3530;
+  --ag-scrim: rgba(18, 16, 15, 0.68);
+  --ag-shadow: 0 28px 64px -24px rgba(0, 0, 0, 0.85);
+  --ag-shadow-sm: 0 12px 28px -16px rgba(0, 0, 0, 0.8);
+  --ag-focus: #ff9c5e;
+}
+
+/* --------------------------- Theme values (light) ------------------------ */
+.ai-gov-modal-overlay[data-theme="light"],
+.ai-gov-status-chip[data-theme="light"],
+.ai-gov-inbound-banner[data-theme="light"] {
+  --ag-surface: rgba(255, 255, 255, 0.94);
+  --ag-surface-2: #fff8f2;
+  --ag-inset: rgba(255, 240, 229, 0.7);
+  --ag-border: rgba(230, 107, 33, 0.16);
+  --ag-border-strong: rgba(230, 107, 33, 0.3);
+  --ag-inner: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --ag-text: #242424;
+  --ag-text-2: #574e47;
+  --ag-text-muted: #6f6459;
+  --ag-accent: #e66b21;
+  --ag-accent-hover: #f07c33;
+  --ag-accent-text: #a9480b;
+  --ag-accent-ink: #241508;
+  --ag-accent-soft: rgba(230, 107, 33, 0.1);
+  --ag-accent-line: rgba(230, 107, 33, 0.34);
+  --ag-accent-gradient: linear-gradient(135deg, #e66b21 0%, #ff914d 100%);
+  --ag-danger: #b3261e;
+  --ag-danger-soft: rgba(179, 38, 30, 0.08);
+  --ag-danger-line: rgba(179, 38, 30, 0.3);
+  --ag-warning: #9a6410;
+  --ag-warning-soft: rgba(154, 100, 16, 0.1);
+  --ag-warning-line: rgba(154, 100, 16, 0.32);
+  --ag-track: #e8d9cc;
+  --ag-scrim: rgba(60, 45, 35, 0.34);
+  --ag-shadow: 0 26px 56px -22px rgba(36, 36, 36, 0.3);
+  --ag-shadow-sm: 0 12px 28px -18px rgba(36, 36, 36, 0.26);
+  --ag-focus: #b8500f;
+}
+
+/* ------------------------------ Overlay --------------------------------- */
 .ai-gov-modal-overlay {
   position: fixed;
   top: 0;
   left: 0;
   width: 100vw;
   height: 100vh;
-  background: rgba(15, 23, 42, 0.75);
-  backdrop-filter: blur(8px);
+  background: var(--ag-scrim);
+  -webkit-backdrop-filter: blur(10px) saturate(118%);
+  backdrop-filter: blur(10px) saturate(118%);
   z-index: 999999;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  animation: aiGovFadeIn 0.2s ease-out;
+  font-family: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  animation: aiGovFadeIn 0.18s ease-out;
 }
 
+/* ------------------------------- Card ----------------------------------- */
 .ai-gov-modal-card {
   width: 90%;
   max-width: 520px;
   max-height: 85vh;
-  background: #1e293b;
-  border-radius: 16px;
-  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.3);
-  border: 1px solid #334155;
-  color: #f8fafc;
+  background: var(--ag-surface);
+  -webkit-backdrop-filter: blur(28px) saturate(124%);
+  backdrop-filter: blur(28px) saturate(124%);
+  border-radius: 12px;
+  box-shadow: var(--ag-shadow), var(--ag-inner);
+  border: 1px solid var(--ag-border);
+  color: var(--ag-text);
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  animation: aiGovCardIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+@supports not ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
+  .ai-gov-modal-card { background: #242120; border-color: var(--ag-border-strong); }
+  .ai-gov-modal-overlay[data-theme="light"] .ai-gov-modal-card { background: #ffffff; }
+  .ai-gov-status-chip { background: #242120; }
+  .ai-gov-status-chip[data-theme="light"] { background: #fff8f2; }
+  .ai-gov-inbound-banner { background: #242120; }
+  .ai-gov-inbound-banner[data-theme="light"] { background: #fff8f2; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .ai-gov-modal-card { background: #242120; }
+  .ai-gov-modal-overlay[data-theme="light"] .ai-gov-modal-card { background: #ffffff; }
+}
+
+/* ------------------------------ Header ---------------------------------- */
 .ai-gov-modal-header {
-  padding: 20px 24px;
+  padding: 18px 22px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid #334155;
+  border-bottom: 1px solid var(--ag-border);
+  background: var(--ag-inset);
   flex-shrink: 0;
 }
 
 .ai-gov-modal-header.block {
-  background: linear-gradient(135deg, rgba(225, 29, 72, 0.2) 0%, rgba(15, 23, 42, 0.4) 100%);
-  border-bottom-color: rgba(225, 29, 72, 0.4);
+  background: linear-gradient(135deg, var(--ag-danger-soft) 0%, rgba(230, 107, 33, 0) 100%);
+  border-bottom-color: var(--ag-danger-line);
 }
 
 .ai-gov-modal-header.redact {
-  background: linear-gradient(135deg, rgba(217, 119, 6, 0.2) 0%, rgba(15, 23, 42, 0.4) 100%);
-  border-bottom-color: rgba(217, 119, 6, 0.4);
+  background: linear-gradient(135deg, var(--ag-warning-soft) 0%, rgba(230, 107, 33, 0) 100%);
+  border-bottom-color: var(--ag-warning-line);
 }
 
 .ai-gov-title-wrapper {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .ai-gov-badge {
-  padding: 4px 10px;
-  border-radius: 20px;
-  font-size: 12px;
-  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.05em;
+  border: 1px solid transparent;
 }
 
 .ai-gov-badge.block {
-  background: #e11d48;
-  color: #ffffff;
+  background: var(--ag-danger-soft);
+  border-color: var(--ag-danger-line);
+  color: var(--ag-danger);
 }
 
 .ai-gov-badge.redact {
-  background: #d97706;
-  color: #ffffff;
+  background: var(--ag-warning-soft);
+  border-color: var(--ag-warning-line);
+  color: var(--ag-warning);
 }
 
 .ai-gov-modal-title {
   margin: 0;
   font-size: 18px;
   font-weight: 600;
-  color: #f8fafc;
+  letter-spacing: -0.01em;
+  color: var(--ag-text);
 }
 
+/* ------------------------------- Body ----------------------------------- */
 .ai-gov-modal-body {
-  padding: 24px;
-  font-size: 14px;
+  padding: 20px 22px;
+  font-size: 13px;
   line-height: 1.6;
-  color: #cbd5e1;
+  color: var(--ag-text-2);
   overflow-y: auto;
   flex: 1 1 auto;
   max-height: 55vh;
@@ -93,37 +211,41 @@
 
 .ai-gov-risk-meter {
   margin-bottom: 16px;
-  padding: 12px 16px;
-  background: #0f172a;
-  border-radius: 8px;
+  padding: 11px 14px;
+  background: var(--ag-inset);
+  border: 1px solid var(--ag-border);
+  border-radius: 9px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
+  color: var(--ag-text-2);
 }
 
 .ai-gov-risk-score {
+  font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 16px;
-  font-weight: 700;
+  font-weight: 500;
+  color: var(--ag-text);
 }
 
 .ai-gov-risk-score.high {
-  color: #f43f5e;
+  color: var(--ag-danger);
 }
 
 .ai-gov-risk-score.medium {
-  color: #fbbf24;
+  color: var(--ag-warning);
 }
 
 .ai-gov-reasons-list {
   margin: 12px 0 0 0;
-  padding-left: 20px;
-  color: #94a3b8;
+  padding-left: 18px;
+  color: var(--ag-text-2);
   max-height: 25vh;
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: #475569 #1e293b;
+  scrollbar-color: var(--ag-border-strong) transparent;
 }
 
 .ai-gov-reasons-list li {
@@ -131,59 +253,92 @@
   word-break: break-word;
 }
 
+.ai-gov-reason-count {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 10px;
+  background: var(--ag-accent-soft);
+  border: 1px solid var(--ag-accent-line);
+  color: var(--ag-accent-text);
+  font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* ------------------------------ Footer ---------------------------------- */
 .ai-gov-modal-footer {
-  padding: 16px 24px;
-  background: #0f172a;
+  padding: 14px 22px;
+  background: var(--ag-inset);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 10px;
-  border-top: 1px solid #334155;
+  gap: 8px;
+  border-top: 1px solid var(--ag-border);
   flex-shrink: 0;
   position: sticky;
   bottom: 0;
   z-index: 10;
 }
 
+/* ------------------------------ Buttons --------------------------------- */
 .ai-gov-btn {
-  padding: 10px 16px;
-  border-radius: 8px;
-  font-size: 13px;
+  padding: 8px 14px;
+  border-radius: 7px;
+  font-family: inherit;
+  font-size: 12px;
   font-weight: 600;
+  line-height: 1.4;
   cursor: pointer;
-  border: none;
-  transition: all 0.15s ease;
+  border: 1px solid transparent;
+  transition: background-color 0.16s ease-out, border-color 0.16s ease-out, color 0.16s ease-out, transform 0.12s ease-out;
+}
+
+.ai-gov-btn:active { transform: translateY(1px); }
+
+.ai-gov-btn:focus-visible {
+  outline: 2px solid var(--ag-focus);
+  outline-offset: 2px;
 }
 
 .ai-gov-btn-secondary {
-  background: #334155;
-  color: #f8fafc;
+  background: var(--ag-surface-2);
+  border-color: var(--ag-border-strong);
+  color: var(--ag-text);
 }
 
 .ai-gov-btn-secondary:hover {
-  background: #475569;
+  border-color: var(--ag-accent-line);
+  background: var(--ag-accent-soft);
 }
 
 .ai-gov-btn-primary {
-  background: #d97706;
-  color: #ffffff;
+  background: var(--ag-accent-gradient);
+  border-color: var(--ag-accent-line);
+  color: var(--ag-accent-ink);
+  box-shadow:
+    0 6px 18px -10px rgba(230, 107, 33, 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3);
 }
 
 .ai-gov-btn-primary:hover {
-  background: #b45309;
+  background: var(--ag-accent-hover);
+  border-color: var(--ag-accent);
 }
 
 .ai-gov-btn-synthetic {
-  background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
-  color: #ffffff;
-  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35);
+  background: var(--ag-accent-soft);
+  border-color: var(--ag-accent-line);
+  color: var(--ag-accent-text);
 }
 
 .ai-gov-btn-synthetic:hover {
-  filter: brightness(1.1);
+  background: rgba(230, 107, 33, 0.24);
+  border-color: var(--ag-accent);
 }
 
-/* Checking file loading spinner overlay */
+/* ---------------------- Checking file overlay --------------------------- */
 .ai-gov-checking-card {
   align-items: center;
   text-align: center;
@@ -191,25 +346,25 @@
 }
 
 .ai-gov-spinner {
-  width: 40px;
-  height: 40px;
-  border: 4px solid rgba(99, 102, 241, 0.2);
-  border-top: 4px solid #6366f1;
+  width: 34px;
+  height: 34px;
+  border: 3px solid var(--ag-track);
+  border-top: 3px solid var(--ag-accent);
   border-radius: 50%;
   animation: aiGovSpin 0.8s linear infinite;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 
 .ai-gov-checking-title {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
-  color: #f8fafc;
-  margin-bottom: 6px;
+  color: var(--ag-text);
+  margin-bottom: 5px;
 }
 
 .ai-gov-checking-desc {
-  font-size: 12px;
-  color: #94a3b8;
+  font-size: 11.5px;
+  color: var(--ag-text-2);
 }
 
 @keyframes aiGovSpin {
@@ -218,72 +373,82 @@
 }
 
 @keyframes aiGovFadeIn {
-  from { opacity: 0; transform: scale(0.96); }
-  to { opacity: 1; transform: scale(1); }
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
-/* Inline Progressive Status Chip */
+@keyframes aiGovCardIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.992); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* ------------------------ Inline status chip ---------------------------- */
 .ai-gov-status-chip {
   position: fixed;
   bottom: 24px;
   right: 24px;
-  background: #1e293b;
-  border: 1px solid #6366f1;
-  color: #f8fafc;
-  padding: 8px 16px;
-  border-radius: 20px;
-  font-size: 13px;
-  font-weight: 600;
-  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.4);
+  background: var(--ag-surface);
+  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  backdrop-filter: blur(16px) saturate(120%);
+  border: 1px solid var(--ag-border);
+  color: var(--ag-text);
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-family: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--ag-shadow-sm);
   z-index: 999999;
   display: flex;
   align-items: center;
-  gap: 10px;
-  animation: aiGovFadeIn 0.2s ease-out;
+  gap: 9px;
+  animation: aiGovFadeIn 0.18s ease-out;
 }
 
 .ai-gov-chip-spinner {
-  width: 16px;
-  height: 16px;
-  border: 2px solid rgba(99, 102, 241, 0.3);
-  border-top: 2px solid #38bdf8;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--ag-track);
+  border-top: 2px solid var(--ag-accent);
   border-radius: 50%;
   animation: aiGovSpin 0.7s linear infinite;
 }
 
-/* Inbound PII Elicitation Compliance Advisory Banner (Reverse DLP) */
+/* ------------------ Inbound PII elicitation banner ---------------------- */
 .ai-gov-inbound-banner {
   margin: 0 0 12px 0;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid rgba(245, 158, 11, 0.65);
-  border-left: 4px solid #f59e0b;
-  background: rgba(15, 23, 42, 0.92);
-  backdrop-filter: blur(6px);
-  color: #fef3c7;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  font-size: 13px;
+  padding: 11px 13px;
+  border-radius: 9px;
+  border: 1px solid var(--ag-warning-line);
+  border-left: 2px solid var(--ag-warning);
+  background: var(--ag-surface);
+  -webkit-backdrop-filter: blur(18px) saturate(120%);
+  backdrop-filter: blur(18px) saturate(120%);
+  color: var(--ag-text);
+  font-family: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 12px;
   line-height: 1.5;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--ag-shadow-sm);
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  animation: aiGovFadeIn 0.2s ease-out;
+  animation: aiGovFadeIn 0.18s ease-out;
   z-index: 50;
 }
 
 .ai-gov-inbound-icon {
   flex-shrink: 0;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
-  background: rgba(245, 158, 11, 0.2);
-  color: #fbbf24;
+  border: 1px solid var(--ag-warning-line);
+  background: var(--ag-warning-soft);
+  color: var(--ag-warning);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   margin-top: 1px;
 }
 
@@ -297,54 +462,66 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 4px;
+  margin-bottom: 3px;
 }
 
 .ai-gov-inbound-title {
-  font-weight: 700;
-  font-size: 13px;
-  color: #fbbf24;
-  letter-spacing: 0.2px;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--ag-warning);
+  letter-spacing: 0.01em;
 }
 
 .ai-gov-inbound-tags {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 
 .ai-gov-inbound-tag {
-  background: rgba(245, 158, 11, 0.18);
-  border: 1px solid rgba(245, 158, 11, 0.45);
-  color: #fde68a;
-  font-size: 10px;
-  font-weight: 700;
+  background: var(--ag-warning-soft);
+  border: 1px solid var(--ag-warning-line);
+  color: var(--ag-warning);
+  font-size: 9.5px;
+  font-weight: 600;
   text-transform: uppercase;
-  padding: 1px 7px;
-  border-radius: 999px;
-  letter-spacing: 0.4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  letter-spacing: 0.04em;
 }
 
 .ai-gov-inbound-text {
   margin: 0;
-  color: #e2e8f0;
-  font-size: 12.5px;
-  line-height: 1.45;
+  color: var(--ag-text-2);
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 .ai-gov-inbound-dismiss {
   background: transparent;
   border: none;
-  color: #94a3b8;
+  color: var(--ag-text-muted);
   cursor: pointer;
-  font-size: 16px;
+  font-size: 15px;
   line-height: 1;
   padding: 2px 4px;
   border-radius: 4px;
   flex-shrink: 0;
+  transition: color 0.12s ease-out, background-color 0.12s ease-out;
 }
 
 .ai-gov-inbound-dismiss:hover {
-  color: #f8fafc;
-  background: rgba(148, 163, 184, 0.2);
+  color: var(--ag-text);
+  background: var(--ag-accent-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-gov-modal-overlay,
+  .ai-gov-modal-card,
+  .ai-gov-inbound-banner,
+  .ai-gov-status-chip,
+  .ai-gov-spinner,
+  .ai-gov-chip-spinner {
+    animation: none !important;
+  }
 }

@@ -68,7 +68,12 @@ function calculateMetrics(results) {
 
   latencies.sort((a, b) => a - b);
   const avgLatency = latencies.length > 0 ? (latencies.reduce((sum, val) => sum + val, 0) / latencies.length) : 0;
-  const medianLatency = latencies.length > 0 ? latencies[Math.floor(latencies.length / 2)] : 0;
+  const middleIndex = Math.floor(latencies.length / 2);
+  const medianLatency = latencies.length === 0
+    ? 0
+    : latencies.length % 2 === 0
+      ? (latencies[middleIndex - 1] + latencies[middleIndex]) / 2
+      : latencies[middleIndex];
 
   return {
     total: results.length,
@@ -113,6 +118,23 @@ function runStandaloneNodeRegexEval(testSet) {
   return results;
 }
 
+function validateHybridResults(results, testSet) {
+  if (!Array.isArray(results) || results.length !== testSet.length) return false;
+  return results.every((item, index) => {
+    const expected = testSet[index];
+    return item &&
+      item.id === expected.id &&
+      item.ground_truth_sensitive === expected.is_sensitive &&
+      ['allow', 'redact', 'block'].includes(item.predicted_action) &&
+      item.llm_skipped === false &&
+      item.llm_failed !== true &&
+      typeof item.llm_sensitive === 'boolean' &&
+      typeof item.llm_latency_ms === 'number' &&
+      Number.isFinite(item.llm_latency_ms) &&
+      item.llm_latency_ms >= 0;
+  });
+}
+
 function main() {
   console.log('===============================================================');
   console.log('       AI GOVERNANCE LAYER — RESEARCH EVALUATION SCORER        ');
@@ -133,6 +155,11 @@ function main() {
   if (!regexResults) {
     console.log('[Note] results-regex-only.json not found in eval/ folder. Running standalone Node.js Regex evaluation...');
     regexResults = runStandaloneNodeRegexEval(testSet);
+  }
+
+  if (hybridResults && !validateHybridResults(hybridResults, testSet)) {
+    console.error('[Warning] Hybrid results are incomplete, malformed, or contain skipped model analysis; they will not be reported as Hybrid.');
+    hybridResults = null;
   }
 
   const regexMetrics = calculateMetrics(regexResults);
@@ -171,4 +198,6 @@ function pad(str, length) {
   return (str + ' '.repeat(length)).slice(0, length);
 }
 
-main();
+if (require.main === module) main();
+
+module.exports = { calculateMetrics, validateHybridResults, runStandaloneNodeRegexEval };

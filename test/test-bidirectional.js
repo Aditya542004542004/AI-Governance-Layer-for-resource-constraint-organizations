@@ -115,6 +115,8 @@ async function testInboundElicitationDetector() {
     sessionId: 'test-session-1'
   });
   assert.strictEqual(bgResult.isEliciting, true, 'Background handleAnalyzeInboundResponse MUST detect SSN + root password elicitation');
+  assert.strictEqual(bgResult.auditLogged, false,
+    'An inbound warning must remain visible even when local audit storage is unavailable.');
 
   // Negative 1: Benign informative algorithm/science response
   const benignAlgo = `Binary search works on sorted arrays in O(log n) time complexity.

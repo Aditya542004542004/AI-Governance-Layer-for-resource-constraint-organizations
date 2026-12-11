@@ -3,173 +3,388 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AI Governance Layer — Admin Dashboard</title>
+  <title>SENTINEDGE — AI Governance</title>
+  <link rel="stylesheet" href="../shared/sentinedge-theme.css">
   <link rel="stylesheet" href="popup.css">
+  <script src="../shared/theme.js"></script>
 </head>
-<body>
-  <div class="app-container">
-    <!-- Header -->
+<body class="popup-body">
+  <div class="app">
+
+    <!-- Loading / initialisation screen -->
+    <div class="boot" id="boot-screen" aria-hidden="true">
+      <img class="boot-logo" src="../assets/sentinedge-logo.png" alt="" width="40" height="40">
+      <span class="boot-text">Loading policy…</span>
+    </div>
+
+    <!-- ============ Header ============ -->
     <header class="app-header">
       <div class="brand">
-        <div class="brand-icon">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-          </svg>
-        </div>
-        <div>
-          <h1 class="brand-title">AI Governance Layer</h1>
-          <span class="brand-subtitle">On-Device Privacy & Guardrails</span>
+        <img class="se-logo brand-logo" src="../assets/sentinedge-logo.png" alt="" width="28" height="28">
+        <div class="brand-text">
+          <h1 class="brand-name">SENTINEDGE</h1>
+          <p class="brand-subtitle">AI Governance &amp; On-Device Privacy</p>
         </div>
       </div>
-      <div class="status-indicator">
-        <span class="status-dot active"></span>
-        <span class="status-text">Active</span>
+      <div class="header-actions">
+        <button class="icon-btn theme-flip" id="btn-theme" type="button" data-theme-flip
+                aria-label="Switch to light theme" title="Switch to light theme">
+          <svg class="icon-moon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 14.5A8.5 8.5 0 019.5 4a8.5 8.5 0 1010.5 10.5z"/>
+          </svg>
+          <svg class="icon-sun" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/>
+          </svg>
+        </button>
+        <div class="status" id="system-status" data-state="active" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span class="status-text" id="system-status-text">Active</span>
+        </div>
       </div>
     </header>
 
-    <!-- Navigation Tabs -->
-    <nav class="nav-tabs">
-      <button class="nav-tab active" data-tab="settings">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        Settings
+    <!-- ============ Navigation ============ -->
+    <nav class="nav" role="tablist" aria-label="Governance sections">
+      <span class="nav-indicator" id="nav-indicator" aria-hidden="true"></span>
+
+      <button class="nav-tab is-active" id="tabbtn-settings" role="tab"
+              aria-selected="true" aria-controls="panel-settings" tabindex="0" data-tab="settings">
+        <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 7h9M17 7h3M4 17h3M11 17h9"/>
+          <circle cx="15" cy="7" r="2.2"/>
+          <circle cx="9" cy="17" r="2.2"/>
+        </svg>
+        <span>Settings</span>
       </button>
-      <button class="nav-tab" data-tab="audit">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
-        Audit Log
+
+      <button class="nav-tab" id="tabbtn-audit" role="tab"
+              aria-selected="false" aria-controls="panel-audit" tabindex="-1" data-tab="audit">
+        <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 6h6M4 12h4M4 18h6"/>
+          <path d="M14 4v16M14 7l5 2.5L14 12M14 12l5 2.5L14 17"/>
+        </svg>
+        <span>Audit Log</span>
       </button>
-      <button class="nav-tab" data-tab="eval">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-        Eval Suite
+
+      <button class="nav-tab" id="tabbtn-eval" role="tab"
+              aria-selected="false" aria-controls="panel-eval" tabindex="-1" data-tab="eval">
+        <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 19V5M4 19h16"/>
+          <path d="M8 15l3.5-4 3 2.5L19 8"/>
+        </svg>
+        <span>Eval Suite</span>
       </button>
     </nav>
 
-    <!-- Tab Contents -->
-    <main class="tab-content">
+    <!-- ============ Content ============ -->
+    <main class="content scroll-area" id="content">
 
-      <!-- Settings Tab -->
-      <section id="tab-settings" class="tab-pane active">
-        <!-- Detection Modules Toggle Card -->
-        <div class="card">
-          <h2 class="card-title">Detection Engines</h2>
-          
-          <div class="setting-row">
-            <div class="setting-info">
-              <span class="setting-label">Regex Pattern Matcher</span>
-              <span class="setting-desc">Detects credit cards, API keys, emails, national IDs, and phone numbers.</span>
+      <!-- ================= SETTINGS ================= -->
+      <section class="panel is-active" id="panel-settings" role="tabpanel" aria-labelledby="tabbtn-settings" tabindex="0">
+
+        <section class="section" aria-labelledby="heading-engines">
+          <div class="section-head">
+            <h2 class="section-title" id="heading-engines">Detection Engines</h2>
+            <span class="section-note" id="engine-count">2 of 2 enabled</span>
+          </div>
+
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title" id="label-regex">Regex Pattern Matcher</span>
+              <p class="row-desc">Detects credit cards, API keys, emails, national IDs, and phone numbers.</p>
             </div>
-            <label class="toggle-switch">
-              <input type="checkbox" id="toggle-regex" checked>
-              <span class="slider"></span>
+            <label class="switch">
+              <input class="switch-input" type="checkbox" id="toggle-regex" aria-labelledby="label-regex">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
             </label>
           </div>
 
-          <div class="setting-row">
-            <div class="setting-info">
-              <span class="setting-label">Chrome Prompt API (On-Device Gemini Nano)</span>
-              <span class="setting-desc">Runs 100% on-device contextual LLM sensitivity classification.</span>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title" id="label-llm">Chrome Prompt API (On-Device Gemini&nbsp;Nano)</span>
+              <p class="row-desc">Performs contextual LLM sensitivity classification on-device.</p>
             </div>
-            <label class="toggle-switch">
-              <input type="checkbox" id="toggle-llm" checked>
-              <span class="slider"></span>
+            <label class="switch">
+              <input class="switch-input" type="checkbox" id="toggle-llm" aria-labelledby="label-llm">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
             </label>
           </div>
+        </section>
+
+        <section class="section" aria-labelledby="heading-policy">
+          <div class="section-head">
+            <h2 class="section-title" id="heading-policy">Policy &amp; Role Controls</h2>
+          </div>
+
+          <div class="field">
+            <div class="field-head">
+              <label class="field-label" for="select-role">Active user role</label>
+              <span class="chip" id="role-multiplier">1.0×</span>
+            </div>
+            <div class="select-wrap">
+              <select class="select" id="select-role">
+                <option value="engineering">Engineering — 1.0×</option>
+                <option value="product">Product — 1.0×</option>
+                <option value="executive">Executive — 1.2×</option>
+                <option value="hr">Human Resources — 1.25×</option>
+                <option value="finance">Finance — 1.3×</option>
+                <option value="contractor">External Contractor — 1.35×</option>
+              </select>
+              <svg class="select-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </div>
+            <p class="field-help">The role multiplier increases the risk score for roles with wider data access.</p>
+          </div>
+
+          <div class="field threshold">
+            <div class="field-head">
+              <label class="field-label" for="slider-block">Block risk threshold</label>
+              <output class="metric" id="value-block" for="slider-block">75</output>
+            </div>
+            <input class="range range-danger" type="range" id="slider-block" min="50" max="89" value="75" step="1"
+                   aria-describedby="help-block">
+            <div class="range-scale" aria-hidden="true"><span>50</span><span>89</span></div>
+            <p class="field-help" id="help-block">Risk scores at or above this value trigger an immediate block. The fixed floor still blocks at 90.</p>
+          </div>
+
+          <div class="field threshold">
+            <div class="field-head">
+              <label class="field-label" for="slider-redact">Redact risk threshold</label>
+              <output class="metric" id="value-redact" for="slider-redact">45</output>
+            </div>
+            <input class="range range-warning" type="range" id="slider-redact" min="20" max="74" value="45" step="1"
+                   aria-describedby="help-redact">
+            <div class="range-scale" aria-hidden="true"><span>20</span><span>74</span></div>
+            <p class="field-help" id="help-redact">Risk scores between this value and the block threshold suggest automatic redaction before sending.</p>
+          </div>
+
+          <div class="callout">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.6-3 8-7 9.5-4-1.5-7-4.9-7-9.5V6l7-3z"/></svg>
+            <span><strong>Fixed security floor.</strong> Verified secrets and any score of 90 or more always block. Your thresholds can tighten this floor, never loosen it.</span>
+          </div>
+        </section>
+
+        <section class="section" aria-labelledby="heading-sync">
+          <div class="section-head">
+            <h2 class="section-title" id="heading-sync">Metadata Sync</h2>
+            <span class="tag tag-warning">Unavailable</span>
+          </div>
+
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title" id="label-sync">Metadata synchronization is unavailable</span>
+              <p class="row-desc">No synchronization service is implemented or configured. Audit records remain on this device.</p>
+            </div>
+            <label class="switch">
+              <input class="switch-input" type="checkbox" id="toggle-sync" aria-labelledby="label-sync" disabled>
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+
+          <div class="callout callout-warning" id="sync-warning">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l9 16H3L12 4z"/><path d="M12 10v4M12 17h.01"/></svg>
+            <span><strong>Unavailable.</strong> No local or remote metadata sync is configured; no data is synchronized.</span>
+          </div>
+        </section>
+
+        <section class="section" aria-labelledby="heading-appearance">
+          <div class="section-head">
+            <h2 class="section-title" id="heading-appearance">Appearance</h2>
+            <span class="section-note">Saved automatically</span>
+          </div>
+
+          <div class="theme-choice" role="group" aria-label="Colour theme">
+            <button class="theme-option" type="button" data-theme-set="light" aria-pressed="false">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"/>
+                <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/>
+              </svg>
+              <span>Light</span>
+            </button>
+            <button class="theme-option" type="button" data-theme-set="dark" aria-pressed="false">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 14.5A8.5 8.5 0 019.5 4a8.5 8.5 0 1010.5 10.5z"/>
+              </svg>
+              <span>Dark</span>
+            </button>
+            <button class="theme-option" type="button" data-theme-set="system" aria-pressed="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="13" rx="2"/>
+                <path d="M8 20h8M12 17v3"/>
+              </svg>
+              <span>System</span>
+            </button>
+          </div>
+          <p class="field-help">System follows your device theme. Your choice is stored on this device only.</p>
+        </section>
+
+        <div class="save-bar">
+          <span class="save-state" id="save-state" role="status" aria-live="polite"></span>
+          <button class="btn btn-primary" id="btn-save-settings" type="button">
+            <span class="spinner" aria-hidden="true"></span>
+            <span class="btn-label">Save settings</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- ================= AUDIT LOG ================= -->
+      <section class="panel" id="panel-audit" role="tabpanel" aria-labelledby="tabbtn-audit" tabindex="0" hidden>
+        <div class="page-head">
+          <div>
+            <h2 class="page-title">Audit Log</h2>
+            <p class="page-sub">Review recorded governance events and enforcement activity.</p>
+          </div>
+          <button class="icon-btn" id="btn-refresh-audit" type="button" title="Refresh audit log" aria-label="Refresh audit log">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 5v6h-6"/>
+            </svg>
+          </button>
         </div>
 
-        <!-- Governance Thresholds & Role -->
-        <div class="card">
-          <h2 class="card-title">Policy & Role Controls</h2>
+        <div class="metrics" id="audit-metrics" aria-live="polite">
+          <div class="metric-tile"><span class="metric-label">Total</span><span class="metric-value" id="stat-total">0</span></div>
+          <div class="metric-tile"><span class="metric-label">Blocked</span><span class="metric-value tone-danger" id="stat-blocked">0</span></div>
+          <div class="metric-tile"><span class="metric-label">Redacted</span><span class="metric-value tone-warning" id="stat-redacted">0</span></div>
+          <div class="metric-tile"><span class="metric-label">Allowed</span><span class="metric-value tone-success" id="stat-allowed">0</span></div>
+        </div>
 
-          <div class="field-group">
-            <label for="select-role" class="field-label">Active User Role</label>
-            <select id="select-role" class="select-input">
-              <option value="engineering">Engineering (Role Multiplier: 1.0x)</option>
-              <option value="product">Product (Role Multiplier: 1.0x)</option>
-              <option value="executive">Executive (Role Multiplier: 1.2x)</option>
-              <option value="hr">Human Resources (Role Multiplier: 1.25x)</option>
-              <option value="finance">Finance (Role Multiplier: 1.3x)</option>
-              <option value="contractor">External Contractor (Role Multiplier: 1.35x)</option>
+        <div class="audit-controls">
+          <div class="search-wrap">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/>
+            </svg>
+            <input class="search" id="audit-search" type="search" placeholder="Search events" aria-label="Search events by category, destination, or decision" autocomplete="off">
+          </div>
+
+          <div class="filter-row">
+            <select class="select select-sm" id="filter-type" aria-label="Filter by event type">
+              <option value="all">All types</option>
+              <option value="prompt">Prompt</option>
+              <option value="file">File</option>
+              <option value="inbound">Inbound alert</option>
+            </select>
+            <select class="select select-sm" id="filter-action" aria-label="Filter by enforcement action">
+              <option value="all">All actions</option>
+              <option value="block">Blocked</option>
+              <option value="redact">Redacted</option>
+              <option value="allow">Allowed</option>
+              <option value="warn">Warning</option>
+            </select>
+            <button class="btn btn-ghost btn-sm" id="btn-clear-filters" type="button">Clear</button>
+            <select class="select select-sm" id="filter-risk" aria-label="Filter by risk level">
+              <option value="all">All risk levels</option>
+              <option value="critical">Critical 90+</option>
+              <option value="high">High 75–89</option>
+              <option value="medium">Medium 45–74</option>
+              <option value="low">Low 0–44</option>
+            </select>
+            <select class="select select-sm" id="filter-date" aria-label="Filter by date">
+              <option value="all">Any time</option>
+              <option value="today">Today</option>
+              <option value="7">Last 7 days</option>
+              <option value="14">Last 14 days</option>
             </select>
           </div>
-
-          <div class="field-group">
-            <div class="slider-header">
-              <label for="slider-block" class="field-label">Block Risk Threshold</label>
-              <span id="value-block" class="slider-value">75</span>
-            </div>
-            <input type="range" id="slider-block" min="50" max="89" value="75" class="range-slider">
-            <span class="field-help">Risk scores at or above this value trigger an immediate block. (Fixed Floor enforces absolute block at 90).</span>
-          </div>
-
-          <div class="field-group">
-            <div class="slider-header">
-              <label for="slider-redact" class="field-label">Redact Risk Threshold</label>
-              <span id="value-redact" class="slider-value">45</span>
-            </div>
-            <input type="range" id="slider-redact" min="20" max="74" value="45" class="range-slider">
-            <span class="field-help">Risk scores between Redact and Block suggest auto-redaction before sending.</span>
-          </div>
         </div>
 
-        <!-- Optional Sync Card -->
-        <div class="card warning-card">
-          <div class="card-header-with-badge">
-            <h2 class="card-title warning-title">Metadata-Only Remote Sync</h2>
-            <span class="badge warning-badge">Optional</span>
-          </div>
-          
-          <div class="setting-row">
-            <div class="setting-info">
-              <span class="setting-label">Metadata Sync (Unavailable)</span>
-              <span class="setting-desc">Synchronization is not implemented. Governance records remain on this device.</span>
-            </div>
-            <label class="toggle-switch">
-              <input type="checkbox" id="toggle-sync" disabled aria-label="Metadata sync unavailable">
-              <span class="slider"></span>
-            </label>
-          </div>
+        <p class="result-count" id="audit-count" aria-live="polite"></p>
 
-          <div id="sync-warning" class="warning-box">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-            <span><strong>Unavailable:</strong> No remote or local metadata-sync service is configured, and no data is synchronized.</span>
+        <div class="list-region" id="audit-region">
+          <div class="state-block" id="audit-state">
+            <span class="state-spinner" aria-hidden="true"></span>
+            <span>Loading local audit records…</span>
           </div>
+          <ol class="event-list" id="audit-list"></ol>
         </div>
 
-        <button id="btn-save-settings" class="btn btn-primary full-width">Save Settings</button>
-      </section>
-
-      <!-- Audit Log Tab -->
-      <section id="tab-audit" class="tab-pane">
-        <div class="audit-toolbar">
-          <input type="text" id="audit-search" placeholder="Search logs by keyword or category..." class="search-input">
-          <button id="btn-clear-audit" class="btn btn-danger-outline">Clear Logs</button>
-        </div>
-
-        <div id="audit-list" class="audit-list">
-          <div class="empty-state">Loading audit logs...</div>
+        <div class="audit-footer">
+          <span class="footer-note">Stored on this device only.</span>
+          <button class="btn btn-danger-ghost btn-sm" id="btn-clear-audit" type="button">Clear logs</button>
         </div>
       </section>
 
-      <!-- Eval Suite Tab -->
-      <section id="tab-eval" class="tab-pane">
-        <div class="card">
-          <h2 class="card-title">Research Evaluation Suite</h2>
-          <p class="card-desc">Run on-device evaluation benchmarking against synthetic labeled test datasets to produce precision, recall, F1, and Gemini Nano latency metrics.</p>
-          
-          <div class="eval-actions" style="display:flex; flex-direction:column; gap:10px;">
-            <button id="btn-launch-eval" class="btn btn-accent full-width">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-              Launch Evaluation Runner Page
-            </button>
-            <button id="btn-launch-verify" class="btn btn-primary full-width">
-              Launch Interactive Verification Dashboard
-            </button>
+      <!-- ================= EVAL SUITE ================= -->
+      <section class="panel" id="panel-eval" role="tabpanel" aria-labelledby="tabbtn-eval" tabindex="0" hidden>
+        <div class="page-head">
+          <div>
+            <h2 class="page-title">Eval Suite</h2>
+            <p class="page-sub">Run the labelled test set on this device and review detection quality.</p>
           </div>
         </div>
+
+        <div class="metrics">
+          <div class="metric-tile"><span class="metric-label">Test cases</span><span class="metric-value" id="eval-stat-total">—</span></div>
+          <div class="metric-tile"><span class="metric-label">Passed</span><span class="metric-value tone-success" id="eval-stat-passed">—</span></div>
+          <div class="metric-tile"><span class="metric-label">Failed</span><span class="metric-value tone-danger" id="eval-stat-failed">—</span></div>
+          <div class="metric-tile"><span class="metric-label">Accuracy</span><span class="metric-value" id="eval-stat-accuracy">—</span></div>
+        </div>
+
+        <section class="section" aria-labelledby="heading-run">
+          <div class="section-head">
+            <h2 class="section-title" id="heading-run">Run evaluation</h2>
+            <span class="section-note" id="eval-engine-note">Checking on-device model…</span>
+          </div>
+
+          <div class="segmented" role="group" aria-label="Detection mode">
+            <button class="seg is-active" id="mode-regex" type="button" data-mode="regex" aria-pressed="true">Regex only</button>
+            <button class="seg" id="mode-hybrid" type="button" data-mode="hybrid" aria-pressed="false">Hybrid</button>
+          </div>
+          <p class="field-help" id="mode-help">Regex only runs the deterministic pattern engine. Hybrid adds the on-device model and needs more time.</p>
+
+          <button class="btn btn-primary btn-block" id="btn-run-eval" type="button">
+            <span class="spinner" aria-hidden="true"></span>
+            <svg class="btn-icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4l13 8-13 8V4z"/></svg>
+            <span class="btn-label">Run evaluation</span>
+          </button>
+
+          <div class="progress is-hidden" id="eval-progress-wrap">
+            <div class="progress-track"><div class="progress-fill" id="eval-progress-fill"></div></div>
+            <div class="progress-meta">
+              <span id="eval-progress-text">Starting…</span>
+              <span id="eval-progress-pct">0%</span>
+            </div>
+          </div>
+
+          <p class="run-status" id="eval-status" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="section" aria-labelledby="heading-results">
+          <div class="section-head">
+            <h2 class="section-title" id="heading-results">Results</h2>
+            <span class="section-note" id="eval-result-summary"></span>
+          </div>
+          <div class="state-block is-hidden" id="eval-empty">
+            <img class="state-mark" src="../assets/sentinedge-logo.png" alt="" width="30" height="30">
+            <span>No evaluation run yet. Run the test set to see per-case results.</span>
+          </div>
+          <div class="result-cols is-hidden" id="eval-columns" aria-hidden="true">
+            <span>Case</span>
+            <span>Expected → actual</span>
+            <span class="col-risk">Risk</span>
+            <span class="col-status">Status</span>
+            <span class="col-chevron"></span>
+          </div>
+          <ul class="result-list" id="eval-results"></ul>
+        </section>
+
+        <section class="section" aria-labelledby="heading-tools">
+          <div class="section-head">
+            <h2 class="section-title" id="heading-tools">Full tools</h2>
+          </div>
+          <button class="btn btn-secondary btn-block" id="btn-launch-eval" type="button">Open evaluation runner page</button>
+          <button class="btn btn-secondary btn-block" id="btn-launch-verify" type="button">Open verification dashboard</button>
+        </section>
       </section>
 
     </main>
   </div>
 
+  <script src="../detectors/regex.js"></script>
+  <script src="../detectors/llm.js"></script>
+  <script src="../engine/risk-score.js"></script>
+  <script src="../engine/policy.js"></script>
+  <script src="../engine/explain.js"></script>
+  <script src="../lib/security-guard.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

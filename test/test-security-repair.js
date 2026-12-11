@@ -11,7 +11,7 @@ const { calculateRiskScore } = require('../engine/risk-score.js');
 const { evaluatePolicy } = require('../engine/policy.js');
 const { generateExplanation } = require('../engine/explain.js');
 const { runLLMCheck, promptWithTimeout } = require('../detectors/llm.js');
-const { getExtensionSettings } = require('../background.js');
+const { getExtensionSettings, handleAnalyzePrompt } = require('../background.js');
 
 function getFallbackDependencies(overrides = {}) {
   return {
@@ -19,6 +19,8 @@ function getFallbackDependencies(overrides = {}) {
     calculateRiskScore,
     evaluatePolicy,
     generateExplanation,
+    logAuditRecord: async () => 1,
+    logConversationTurn: async () => 1,
     ...require('../lib/security-guard.js'),
     ...overrides
   };
@@ -34,6 +36,7 @@ async function testSecurityRepairRegressions() {
       riskScore: action === 'block' ? 95 : action === 'redact' ? 50 : 0,
       explanation: 'Test decision',
       reasons: [],
+      auditLogged: true,
       regexMatches: [],
       llmResult: { sensitive: false, category: null, confidence: 0, skipped: true }
     }
@@ -73,8 +76,11 @@ async function testSecurityRepairRegressions() {
   assert.strictEqual(redactTextWithMatches('No matching value here', emailMatch), null,
     'A document must not be submitted as sanitized if the match was not removed.');
   assert.strictEqual(isVerifiedRedactedImage({ name: 'photo.png', size: 12 }, {
-    name: 'redacted_photo.png', size: 10
+    name: 'redacted_photo.png', size: 10, redactedBoxesCount: 1
   }), true);
+  assert.strictEqual(isVerifiedRedactedImage({ name: 'photo.png', size: 12 }, {
+    name: 'redacted_photo.png', size: 10, redactedBoxesCount: 0
+  }), false, 'Image output without an applied redaction box must not be trusted.');
   assert.strictEqual(isVerifiedRedactedImage({ name: 'photo.png', size: 12 }, {
     name: 'photo.png', size: 12
   }), false);
@@ -112,6 +118,12 @@ async function testSecurityRepairRegressions() {
   assert.strictEqual(validateGovernanceResponse(promptFallback, { kind: 'prompt', originalText: 'A clean question' }), true,
     'Authorized Regex fallback must return a valid prompt decision.');
   assert.strictEqual(promptFallback.data.llmResult.degradedMode, 'regex-only-background-unavailable');
+  const failedAuditFallback = await runLocalGovernanceFallback({
+    type: 'ANALYZE_PROMPT',
+    payload: { promptText: 'A clean question' }
+  }, { ...environment, logAuditRecord: async () => null });
+  assert.strictEqual(failedAuditFallback.success, false,
+    'Local fallback cannot authorize a prompt when audit persistence fails.');
 
   const multiFileFallback = await runLocalGovernanceFallback({
     type: 'ANALYZE_BATCH_FILES',
@@ -138,11 +150,13 @@ async function testSecurityRepairRegressions() {
       riskScore: 0,
       explanation: 'Regex-only timeout fallback',
       reasons: [],
+      auditLogged: true,
       fileResults: [{
         action: 'allow',
         riskScore: 0,
         explanation: 'Regex-only timeout fallback',
         reasons: [],
+        auditLogged: true,
         regexMatches: [],
         chunkLLMResults: [{ timedOut: true }],
         timeoutDegraded: true,
@@ -159,10 +173,43 @@ async function testSecurityRepairRegressions() {
   assert.strictEqual(validateGovernanceResponse(timeoutBatch, {
     kind: 'batch', expectedFileCount: 1
   }), false, 'File timeout allow also requires explicit degraded-mode metadata.');
+  const unauditedDecision = validDecision('allow');
+  unauditedDecision.data.auditLogged = false;
+  assert.strictEqual(validateGovernanceResponse(unauditedDecision, { kind: 'prompt' }), false,
+    'A decision without a persisted local audit record cannot authorize submission.');
+  const visualImageDecision = {
+    success: true,
+    data: {
+      ...validDecision('allow').data,
+      isVisualImage: true,
+      ocrResult: { text: '' }
+    }
+  };
+  assert.strictEqual(validateGovernanceResponse(visualImageDecision, { kind: 'image' }), true);
+  assert.strictEqual(validateGovernanceResponse({
+    success: true,
+    data: { ...visualImageDecision.data, ocrResult: undefined }
+  }, { kind: 'image' }), false, 'An image must not be allowed without a completed OCR result.');
+  const imageFallbackEnvironment = {
+    ...environment,
+    extractTextFromImage: async imageData => imageData.__mockOcrResult,
+    calculateRedactionBoxes: () => []
+  };
+  const visualFallback = await runLocalGovernanceFallback({
+    type: 'ANALYZE_IMAGE_FILE',
+    payload: {
+      imageData: { __mockOcrResult: { text: '', confidence: 0 } },
+      fileName: 'visual.png',
+      destinationDomain: 'chatgpt.com'
+    }
+  }, imageFallbackEnvironment);
+  assert.strictEqual(validateGovernanceResponse(visualFallback, { kind: 'image' }), true,
+    'A successfully OCR-verified visual-only image may use the authorized local fallback.');
 
   const unavailable = global.LanguageModel;
   const originalChrome = global.chrome;
   const originalDocument = global.document;
+  const originalAuditLogger = global.logAuditRecord;
   try {
     global.LanguageModel = { availability: async () => 'unavailable' };
     const degraded = await runLLMCheck('ordinary content');
@@ -220,6 +267,8 @@ async function testSecurityRepairRegressions() {
     delete global.chrome;
     if (originalDocument === undefined) delete global.document;
     else global.document = originalDocument;
+    if (originalAuditLogger === undefined) delete global.logAuditRecord;
+    else global.logAuditRecord = originalAuditLogger;
     global.LanguageModel = {
       availability: async () => { throw new Error('availability failed'); }
     };
@@ -257,6 +306,15 @@ async function testSecurityRepairRegressions() {
     });
     assert.strictEqual(invalidThresholdPolicy.action, 'redact',
       'Invalid policy thresholds must be normalized rather than allowing a fail-open comparison.');
+
+    global.logAuditRecord = async () => null;
+    global.chrome.storage.local.get = (defaults, callback) =>
+      callback({ ...defaults, enableLLM: false });
+    await assert.rejects(
+      handleAnalyzePrompt({ promptText: 'A clean question', destinationDomain: 'chatgpt.com' }),
+      /Local audit logging failed/,
+      'Background analysis must fail closed if local audit persistence fails.'
+    );
   } finally {
     if (unavailable === undefined) delete global.LanguageModel;
     else global.LanguageModel = unavailable;

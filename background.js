@@ -98,17 +98,48 @@ async function getExtensionSettings() {
   return { ...DEFAULT_SETTINGS, enableMetadataSync: false };
 }
 
+async function persistGovernanceAudit(record, context) {
+  if (typeof logAuditRecord !== 'function') {
+    throw new Error(`Local audit logging is unavailable; ${context} is blocked.`);
+  }
+  const auditId = await logAuditRecord(record);
+  if (auditId === null || auditId === undefined) {
+    throw new Error(`Local audit logging failed; ${context} is blocked.`);
+  }
+  return auditId;
+}
+
 // Initialize settings on extension install
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onInstalled) {
   chrome.runtime.onInstalled.addListener(() => {
     chrome.storage.local.get(DEFAULT_SETTINGS, (stored) => {
-      chrome.storage.local.set(stored, () => {
+      const readError = chrome.runtime.lastError;
+      if (readError) {
+        console.error('[AI Governance] Could not load persisted settings during installation:', readError.message);
+        return;
+      }
+      chrome.storage.local.set({
+        ...DEFAULT_SETTINGS,
+        ...(stored || {}),
+        enableMetadataSync: false
+      }, () => {
+        const writeError = chrome.runtime.lastError;
+        if (writeError) {
+          console.error('[AI Governance] Could not initialize persisted settings:', writeError.message);
+          return;
+        }
         console.log('[AI Governance] Service worker installed & policy storage initialized.');
         if (typeof clearFileHashCache === 'function') {
-          clearFileHashCache().catch(() => {});
+          clearFileHashCache().then(cleared => {
+            if (!cleared) console.warn('[AI Governance] File hash cache could not be cleared during installation.');
+          }).catch(error => {
+            console.warn('[AI Governance] File hash cache cleanup failed during installation:', error);
+          });
         }
         if (typeof pruneExpiredConversationSessions === 'function') {
-          pruneExpiredConversationSessions(14).catch(() => {});
+          pruneExpiredConversationSessions(14).catch(error => {
+            console.warn('[AI Governance] Conversation retention cleanup failed during installation:', error);
+          });
         }
       });
     });
@@ -234,13 +265,13 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
     if (typeof logConversationTurn === 'function') {
       logConversationTurn(message.payload || {})
         .then(id => sendResponse({
-          success: id !== null,
+          success: id !== null && id !== undefined,
           data: { id },
-          error: id === null ? 'Conversation turn was not persisted.' : undefined
+          error: id === null || id === undefined ? 'Conversation turn was not persisted.' : undefined
         }))
         .catch(err => sendResponse({ success: false, error: err.message }));
     } else {
-      sendResponse({ success: true, data: { id: null } });
+      sendResponse({ success: false, error: 'Conversation storage is unavailable.' });
     }
     return true;
   }
@@ -251,12 +282,16 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
         .then(turns => sendResponse({ success: true, data: turns }))
         .catch(err => sendResponse({ success: false, error: err.message }));
     } else {
-      sendResponse({ success: true, data: [] });
+      sendResponse({ success: false, error: 'Conversation storage is unavailable.' });
     }
     return true;
   }
 
   if (message.type === 'GET_AUDIT_LOGS') {
+    if (typeof getAuditRecords !== 'function') {
+      sendResponse({ success: false, error: 'Local audit storage is unavailable.' });
+      return false;
+    }
     getAuditRecords(message.limit || 100)
       .then(logs => sendResponse({ success: true, data: logs }))
       .catch(err => sendResponse({ success: false, error: err.message }));
@@ -264,8 +299,15 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
   }
 
   if (message.type === 'CLEAR_AUDIT_LOGS') {
+    if (typeof clearAuditRecords !== 'function') {
+      sendResponse({ success: false, error: 'Local audit storage is unavailable.' });
+      return false;
+    }
     clearAuditRecords()
-      .then(cleared => sendResponse({ success: Boolean(cleared) }))
+      .then(cleared => sendResponse({
+        success: Boolean(cleared),
+        error: cleared ? undefined : 'Audit records could not be cleared.'
+      }))
       .catch(err => sendResponse({ success: false, error: err.message }));
     return true;
   }
@@ -273,10 +315,13 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
   if (message.type === 'CLEAR_HASH_CACHE' || message.type === 'CLEAR_FILE_HASH_CACHE') {
     if (typeof clearFileHashCache === 'function') {
       clearFileHashCache()
-        .then(() => sendResponse({ success: true }))
+        .then(cleared => sendResponse({
+          success: Boolean(cleared),
+          error: cleared ? undefined : 'File hash cache could not be cleared.'
+        }))
         .catch(err => sendResponse({ success: false, error: err.message }));
     } else {
-      sendResponse({ success: true });
+      sendResponse({ success: false, error: 'File hash cache storage is unavailable.' });
     }
     return true;
   }
@@ -359,7 +404,7 @@ async function handleAnalyzePrompt(payload) {
     ...(llmResult && llmResult.sensitive ? [llmResult.category] : [])
   ].filter(Boolean);
 
-  const auditId = await logAuditRecord({
+  await persistGovernanceAudit({
     timestamp: new Date().toISOString(),
     promptText: promptText,
     destinationDomain: destinationDomain,
@@ -374,21 +419,25 @@ async function handleAnalyzePrompt(payload) {
     auditFlag: policyResult.auditFlag || null,
     degradedMode: llmResult.degradedMode || policyResult.degradedMode || null,
     latencyMs: totalLatencyMs
-  });
-  if (auditId === null || auditId === undefined) {
-    throw new Error('Local audit logging failed; prompt submission is blocked.');
-  }
+  }, 'prompt submission');
 
   if (typeof logConversationTurn === 'function') {
-    await logConversationTurn({
-      sessionId: payload.sessionId || `${destinationDomain}:active`,
-      timestamp: new Date().toISOString(),
-      destinationDomain,
-      direction: 'outbound',
-      inboundElicitation: false,
-      outboundAction: policyResult.action,
-      snippet: (promptText || '').slice(0, 120)
-    }).catch(() => {});
+    try {
+      const conversationId = await logConversationTurn({
+        sessionId: payload.sessionId || `${destinationDomain}:active`,
+        timestamp: new Date().toISOString(),
+        destinationDomain,
+        direction: 'outbound',
+        inboundElicitation: false,
+        outboundAction: policyResult.action,
+        snippet: (promptText || '').slice(0, 120)
+      });
+      if (conversationId === null || conversationId === undefined) {
+        console.warn('[AI Governance] Prompt was audited, but its conversation turn was not persisted.');
+      }
+    } catch (error) {
+      console.warn('[AI Governance] Prompt was audited, but conversation storage failed:', error);
+    }
   }
 
   // FIX: Return redactedText back to content.js
@@ -423,45 +472,63 @@ async function handleAnalyzeInboundResponse(payload) {
   const { responseText = '', destinationDomain = 'unknown', sessionId = `${destinationDomain}:active` } = payload || {};
   const settings = await getExtensionSettings();
 
-  const result = (typeof analyzeInboundResponse === 'function')
-    ? await analyzeInboundResponse(responseText, { enableSecondaryLLM: settings.enableLLM !== false })
-    : { isEliciting: false, categories: [], matchedTriggers: [], warning: '', llmValidated: false, latencyMs: 0 };
+  if (typeof analyzeInboundResponse !== 'function') {
+    throw new Error('Inbound elicitation analysis is unavailable.');
+  }
+  const result = await analyzeInboundResponse(responseText, {
+    enableSecondaryLLM: settings.enableLLM !== false
+  });
 
   if (result.isEliciting) {
     const timestamp = new Date().toISOString();
 
+    let conversationId = null;
     if (typeof logConversationTurn === 'function') {
-      await logConversationTurn({
-        sessionId,
-        timestamp,
-        destinationDomain,
-        direction: 'inbound',
-        inboundElicitation: true,
-        elicitationCategories: result.categories,
-        outboundAction: null,
-        warning: result.warning,
-        snippet: responseText.slice(0, 180)
-      });
+      try {
+        conversationId = await logConversationTurn({
+          sessionId,
+          timestamp,
+          destinationDomain,
+          direction: 'inbound',
+          inboundElicitation: true,
+          elicitationCategories: result.categories,
+          outboundAction: null,
+          warning: result.warning,
+          snippet: responseText.slice(0, 180)
+        });
+      } catch (error) {
+        console.error('[AI Governance] Inbound elicitation detected, but conversation logging failed:', error);
+      }
     }
 
+    let auditId = null;
     if (typeof logAuditRecord === 'function') {
-      await logAuditRecord({
-        timestamp,
-        promptText: `[INBOUND REVERSE-DLP] Assistant requested: ${result.categories.join(', ')}`,
-        destinationDomain,
-        userRole: settings.userRole || 'engineering',
-        riskScore: 80,
-        decision: 'warn',
-        explanation: result.warning,
-        reasons: (result.matchedTriggers || []).map(t => ({
-          type: 'inbound_elicitation',
-          category: t.category,
-          description: t.label
-        })),
-        categories: result.categories,
-        sourceType: 'inbound_elicitation',
-        latencyMs: result.latencyMs || 0
-      });
+      try {
+        auditId = await logAuditRecord({
+          timestamp,
+          promptText: `[INBOUND REVERSE-DLP] Assistant requested: ${result.categories.join(', ')}`,
+          destinationDomain,
+          userRole: settings.userRole || 'engineering',
+          riskScore: 80,
+          decision: 'warn',
+          explanation: result.warning,
+          reasons: (result.matchedTriggers || []).map(t => ({
+            type: 'inbound_elicitation',
+            category: t.category,
+            description: t.label
+          })),
+          categories: result.categories,
+          sourceType: 'inbound_elicitation',
+          latencyMs: result.latencyMs || 0
+        });
+      } catch (error) {
+        console.error('[AI Governance] Inbound elicitation detected, but audit logging failed:', error);
+      }
+    }
+    result.auditLogged = auditId !== null && auditId !== undefined;
+    result.conversationLogged = conversationId !== null && conversationId !== undefined;
+    if (!result.auditLogged || !result.conversationLogged) {
+      console.error('[AI Governance] Inbound elicitation was detected, but one or more local audit records were not persisted.');
     }
   }
 
@@ -555,8 +622,7 @@ async function handleAnalyzeImageText(payload) {
   ].filter(Boolean);
 
   // 6. Save Full Detail Record to Local IndexedDB with sourceType: 'image_ocr'
-  if (typeof logAuditRecord === 'function') {
-    await logAuditRecord({
+  await persistGovernanceAudit({
       timestamp: new Date().toISOString(),
       promptText: `[IMAGE OCR: ${fileName}] ${extractedText.substring(0, 300)}`,
       destinationDomain: destinationDomain,
@@ -574,8 +640,7 @@ async function handleAnalyzeImageText(payload) {
       sourceType: 'image_ocr',
       fileName: fileName,
       fileType: fileName.split('.').pop()
-    });
-  }
+  }, 'image file submission');
 
   return {
     action: policyResult.action,
@@ -590,6 +655,7 @@ async function handleAnalyzeImageText(payload) {
     timeoutDegraded: Boolean(policyResult.timeoutDegraded),
     auditFlag: policyResult.auditFlag || null,
     degradedMode: llmResult.degradedMode || (policyResult.timeoutDegraded ? 'regex-only-timeout' : null),
+    auditLogged: true,
     latencyMs: totalLatencyMs
   };
 }
@@ -721,6 +787,21 @@ async function handleAnalyzeImageFile(payload) {
 
   // Purely visual image check: OCR successfully ran and genuinely detected NO text
   if (extractedText.length === 0 || (confidence < 30 && extractedText.length === 0)) {
+    await persistGovernanceAudit({
+      timestamp: new Date().toISOString(),
+      promptText: `[IMAGE OCR: ${fileName}] No readable text detected.`,
+      destinationDomain,
+      userRole: 'engineering',
+      riskScore: 0,
+      decision: 'allow',
+      explanation: 'No readable text detected in image (purely visual image).',
+      reasons: [],
+      categories: [],
+      sourceType: 'image_ocr',
+      fileName,
+      fileType: fileName.split('.').pop(),
+      latencyMs: Math.round(performance.now() - startTime)
+    }, 'image file submission');
     return {
       action: 'allow',
       riskScore: 0,
@@ -729,6 +810,7 @@ async function handleAnalyzeImageFile(payload) {
       explanation: 'No readable text detected in image (purely visual image).',
       reasons: [],
       ocrResult,
+      auditLogged: true,
       latencyMs: Math.round(performance.now() - startTime)
     };
   }
@@ -774,18 +856,8 @@ async function handleAnalyzeFile(payload) {
     settings.destinationTrust || null
   ]);
 
-  // Directory container or virtual shelf item check (e.g. 'Downloads')
-  if (isFolderOrDirectory || (fileName.toLowerCase() === 'downloads' && (!text || text.length === 0))) {
-    return {
-      action: 'allow',
-      riskScore: 0,
-      fileName,
-      explanation: 'Skipping directory or virtual container.',
-      reasons: [],
-      regexMatches: [],
-      isFolderOrDirectory: true,
-      latencyMs: 1
-    };
+  if (isFolderOrDirectory) {
+    throw new Error('Directory entries cannot be submitted as verified files.');
   }
 
   // 1. Cryptographic File Deduplication (SHA-256 Cache Check < 5ms)
@@ -797,8 +869,32 @@ async function handleAnalyzeFile(payload) {
   if (fileHash && typeof getFileHashCache === 'function') {
     const cached = await getFileHashCache(fileHash);
     if (cached && cached.policyFingerprint === policyFingerprint) {
+      if (!['allow', 'redact', 'block'].includes(cached.decision) ||
+          !Number.isFinite(cached.riskScore) || cached.riskScore < 0 ||
+          cached.riskScore > 100 || !Array.isArray(cached.reasons)) {
+        throw new Error('Cached file governance decision is invalid; file submission is blocked.');
+      }
       console.log(`[AI Governance Perf] SHA-256 Cache Hit (< 5ms) for '${fileName}' (Hash: ${fileHash.substring(0, 8)}...). Returning cached decision.`);
       const totalLatencyMs = Math.round(performance.now() - startTime);
+      await persistGovernanceAudit({
+        timestamp: new Date().toISOString(),
+        promptText: `[FILE ATTACHMENT: ${fileName}] Reused locally cached governance decision.`,
+        destinationDomain,
+        userRole: settings.userRole || 'engineering',
+        riskScore: cached.riskScore,
+        decision: cached.decision,
+        explanation: cached.explanation || '',
+        reasons: cached.reasons || [],
+        categories: cached.categories || [],
+        fileName,
+        unscannable: Boolean(cached.unscannable),
+        fixedFloorTriggered: Boolean(cached.fixedFloorTriggered),
+        timeoutDegraded: Boolean(cached.timeoutDegraded),
+        auditFlag: cached.auditFlag || null,
+        degradedMode: cached.degradedMode || null,
+        sourceType: 'file_attachment',
+        latencyMs: totalLatencyMs
+      }, 'cached file submission');
       return {
         action: cached.decision,
         riskScore: cached.riskScore,
@@ -812,6 +908,7 @@ async function handleAnalyzeFile(payload) {
         timeoutDegraded: Boolean(cached.timeoutDegraded),
         auditFlag: cached.auditFlag || null,
         cached: true,
+        auditLogged: true,
         latencyMs: totalLatencyMs
       };
     }
@@ -842,6 +939,11 @@ async function handleAnalyzeFile(payload) {
       riskAnalysis: riskAnalysis,
       customPolicyConfig: { blockThreshold: settings.blockThreshold, redactThreshold: settings.redactThreshold }
     });
+    if (!policyResult || !['allow', 'redact', 'block'].includes(policyResult.action) ||
+        !Number.isFinite(policyResult.riskScore) || !Array.isArray(policyResult.reasons) ||
+        (policyResult.fixedFloorTriggered && policyResult.action !== 'block')) {
+      throw new Error('Policy engine returned an invalid unscannable-file decision.');
+    }
 
     const explanation = generateExplanation({ ...policyResult, fileName });
     const totalLatencyMs = Math.round(performance.now() - startTime);
@@ -865,7 +967,7 @@ async function handleAnalyzeFile(payload) {
       await saveFileHashCache({ hash: fileHash, ...result, policyFingerprint });
     }
 
-    await logAuditRecord({
+    await persistGovernanceAudit({
       timestamp: new Date().toISOString(),
       promptText: `[FILE ATTACHMENT: ${fileName}] (Unscannable: ${reason})`,
       destinationDomain: destinationDomain,
@@ -880,7 +982,8 @@ async function handleAnalyzeFile(payload) {
       auditFlag: policyResult.auditFlag || null,
       timeoutDegraded: Boolean(policyResult.timeoutDegraded),
       latencyMs: totalLatencyMs
-    });
+    }, 'unscannable file decision');
+    result.auditLogged = true;
 
     return result;
   }
@@ -913,6 +1016,12 @@ async function handleAnalyzeFile(payload) {
       riskAnalysis: riskAnalysis,
       customPolicyConfig: { blockThreshold: settings.blockThreshold, redactThreshold: settings.redactThreshold }
     });
+    if (!policyResult || !['allow', 'redact', 'block'].includes(policyResult.action) ||
+        !Number.isFinite(policyResult.riskScore) || !Array.isArray(policyResult.reasons) ||
+        (policyResult.fixedFloorTriggered && policyResult.action !== 'block') ||
+        policyResult.action !== 'block') {
+      throw new Error('Policy engine returned an invalid fixed-floor file decision.');
+    }
 
     const explanation = generateExplanation({ ...policyResult, fileName });
     const totalLatencyMs = Math.round(performance.now() - startTime);
@@ -933,7 +1042,7 @@ async function handleAnalyzeFile(payload) {
       await saveFileHashCache({ hash: fileHash, ...result, policyFingerprint });
     }
 
-    await logAuditRecord({
+    await persistGovernanceAudit({
       timestamp: new Date().toISOString(),
       promptText: `[FILE ATTACHMENT: ${fileName}] Extracted Text Snippet: "${text.substring(0, 150)}..."`,
       destinationDomain: destinationDomain,
@@ -945,7 +1054,8 @@ async function handleAnalyzeFile(payload) {
       categories: Array.from(new Set(regexMatches.map(m => m.category))),
       fixedFloorTriggered: policyResult.fixedFloorTriggered,
       latencyMs: totalLatencyMs
-    });
+    }, 'fixed-floor file decision');
+    result.auditLogged = true;
 
     return result;
   }
@@ -1037,7 +1147,7 @@ async function handleAnalyzeFile(payload) {
     await saveFileHashCache({ hash: fileHash, ...result, policyFingerprint });
   }
 
-  await logAuditRecord({
+  await persistGovernanceAudit({
     timestamp: new Date().toISOString(),
     promptText: `[FILE ATTACHMENT: ${fileName}] Extracted Text Snippet: "${text.substring(0, 150)}..."`,
     destinationDomain: destinationDomain,
@@ -1052,7 +1162,8 @@ async function handleAnalyzeFile(payload) {
     auditFlag: policyResult.auditFlag || null,
     degradedMode: result.degradedMode,
     latencyMs: totalLatencyMs
-  });
+  }, 'file submission');
+  result.auditLogged = true;
 
   return result;
 }
@@ -1064,15 +1175,16 @@ async function handleAnalyzeBatchFiles(payload) {
   const { files = [], destinationDomain = 'unknown' } = payload;
   const startTime = performance.now();
 
-  // Filter out any directory markers or virtual folder containers from the batch
-  const filesToAnalyze = (files || []).filter(f => {
-    const d = f.extractedData || f;
-    return !d.isFolderOrDirectory && !(d.fileName?.toLowerCase() === 'downloads' && (d.fileSize === 0 || !d.text));
-  });
-
-  if (!Array.isArray(filesToAnalyze) || filesToAnalyze.length === 0) {
-    return { action: 'allow', riskScore: 0, fileResults: [], totalLatencyMs: 0 };
+  if (!Array.isArray(files) || files.length === 0) {
+    throw new Error('File analysis requires at least one verifiable file.');
   }
+  if (files.some(file => {
+    const data = file && (file.extractedData || file);
+    return !data || data.isFolderOrDirectory === true;
+  })) {
+    throw new Error('Every submitted file must be verifiable; directory entries cannot be skipped.');
+  }
+  const filesToAnalyze = files;
 
   // Phase 1: Parallel Ingestion & SHA-256 Deduplication + Fast-Path Regex Check across ALL files
   const phase1Results = await Promise.all(filesToAnalyze.map(async (fileData) => {
@@ -1091,6 +1203,7 @@ async function handleAnalyzeBatchFiles(payload) {
       reasons: blockedFile.reasons,
       fileResults: phase1Results,
       degradedMode: phase1Results.find(result => result.degradedMode)?.degradedMode || null,
+      auditLogged: phase1Results.every(result => result.auditLogged === true),
       totalLatencyMs: Math.round(performance.now() - startTime)
     };
   }
@@ -1105,6 +1218,7 @@ async function handleAnalyzeBatchFiles(payload) {
     reasons: Array.from(new Set(phase1Results.flatMap(r => r.reasons || []))),
     fileResults: phase1Results,
     degradedMode: phase1Results.find(result => result.degradedMode)?.degradedMode || null,
+    auditLogged: phase1Results.every(result => result.auditLogged === true),
     totalLatencyMs: Math.round(performance.now() - startTime)
   };
 }

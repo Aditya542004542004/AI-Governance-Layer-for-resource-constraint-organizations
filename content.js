@@ -18,10 +18,58 @@
 
   let isBypassingInterception = false;
   let isScanningActive = false;
+  let activeFileScanCount = 0;
+  const fileScanButtonLocks = new Map();
   let hasUnverifiedAttachment = false;
   let lastProcessedPrompt = '';
   let lastProcessedTime = 0;
+  let promptRequestGeneration = 0;
   let lastInteractedFileInput = null;
+
+  let seThemeMode = 'system';
+
+  function seResolvedTheme() {
+    if (seThemeMode === 'light' || seThemeMode === 'dark') return seThemeMode;
+    try {
+      return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    } catch (_) {
+      return 'dark';
+    }
+  }
+
+  function applySeTheme(element) {
+    if (!element) return element;
+    element.setAttribute('data-theme', seResolvedTheme());
+    return element;
+  }
+
+  function refreshSeTheme() {
+    document
+      .querySelectorAll('.ai-gov-modal-overlay, .ai-gov-status-chip, .ai-gov-inbound-banner')
+      .forEach((element) => element.setAttribute('data-theme', seResolvedTheme()));
+  }
+
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.get({ themeMode: 'system' }, (data) => {
+        seThemeMode = (data && data.themeMode) || 'system';
+        refreshSeTheme();
+      });
+      if (chrome.storage.onChanged) {
+        chrome.storage.onChanged.addListener((changes, area) => {
+          if (area !== 'local' || !changes.themeMode) return;
+          seThemeMode = changes.themeMode.newValue || 'system';
+          refreshSeTheme();
+        });
+      }
+    }
+    const colorScheme = window.matchMedia('(prefers-color-scheme: light)');
+    if (colorScheme.addEventListener) {
+      colorScheme.addEventListener('change', refreshSeTheme);
+    } else if (colorScheme.addListener) {
+      colorScheme.addListener(refreshSeTheme);
+    }
+  } catch (_) {}
 
   console.log('[AI Governance] Content script active with File Upload Governance on:', window.location.hostname);
 
@@ -445,20 +493,26 @@
 
   async function readDirectoryEntries(dirEntry) {
     const reader = dirEntry.createReader();
-    const entries = await new Promise((resolve) => {
-      reader.readEntries((ents) => resolve(ents), () => resolve([]));
-    });
-
     const files = [];
-    for (const ent of entries) {
-      if (ent.isFile) {
-        const file = await new Promise((resolve) => {
-          ent.file((f) => resolve(f), () => resolve(null));
-        });
-        if (file) files.push(file);
-      } else if (ent.isDirectory) {
-        const subFiles = await readDirectoryEntries(ent);
-        files.push(...subFiles);
+    while (true) {
+      const entries = await new Promise((resolve, reject) => {
+        reader.readEntries(resolve, reject);
+      });
+      if (entries.length === 0) break;
+
+      for (const ent of entries) {
+        if (ent.isFile) {
+          const file = await new Promise((resolve, reject) => {
+            ent.file(resolve, reject);
+          });
+          if (!file) throw new Error('A dropped file could not be read.');
+          files.push(file);
+        } else if (ent.isDirectory) {
+          const subFiles = await readDirectoryEntries(ent);
+          files.push(...subFiles);
+        } else {
+          throw new Error('A dropped directory entry could not be verified.');
+        }
       }
     }
     return files;
@@ -467,41 +521,68 @@
   async function resolveTransferFiles(dataTransfer) {
     if (!dataTransfer) return [];
 
-    // 1. If webkitGetAsEntry is available, recursively expand directories or filter out directory markers
-    if (dataTransfer.items && dataTransfer.items.length > 0) {
-      const results = [];
-      for (const item of Array.from(dataTransfer.items)) {
-        if (item.kind !== 'file') continue;
-        const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
-        if (entry) {
-          if (entry.isDirectory) {
-            try {
-              const subFiles = await readDirectoryEntries(entry);
-              results.push(...subFiles);
-            } catch (_) {}
-          } else if (entry.isFile) {
-            const f = item.getAsFile();
-            if (f) results.push(f);
-          }
-        } else {
-          const f = item.getAsFile();
-          if (f) results.push(f);
+    const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+    const entries = items.map((item) => {
+      if (item.kind !== 'file') return null;
+      const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
+      return {
+        entry,
+        file: entry && entry.isDirectory ? null : item.getAsFile()
+      };
+    });
+    const fallbackFiles = dataTransfer.files ? Array.from(dataTransfer.files) : [];
+    const results = [];
+
+    for (const item of entries) {
+      if (!item) continue;
+      if (item.entry && item.entry.isDirectory) {
+        results.push(...await readDirectoryEntries(item.entry));
+      } else if (item.entry && !item.entry.isFile) {
+        throw new Error('A dropped file entry could not be verified.');
+      } else if (item.file) {
+        results.push(item.file);
+      } else {
+        throw new Error('A dropped file could not be read.');
+      }
+    }
+
+    return results.length > 0 ? results : fallbackFiles;
+  }
+
+  function lockFileScan(sendBtn) {
+    activeFileScanCount += 1;
+    isScanningActive = true;
+    if (!sendBtn) return;
+
+    let lock = fileScanButtonLocks.get(sendBtn);
+    if (!lock) {
+      lock = { count: 0, wasDisabled: sendBtn.disabled };
+      fileScanButtonLocks.set(sendBtn, lock);
+    }
+    lock.count += 1;
+    sendBtn.disabled = true;
+    sendBtn.setAttribute('data-ai-gov-disabled', 'true');
+  }
+
+  function unlockFileScan(sendBtn) {
+    activeFileScanCount = Math.max(0, activeFileScanCount - 1);
+    isScanningActive = activeFileScanCount > 0;
+
+    if (sendBtn) {
+      const lock = fileScanButtonLocks.get(sendBtn);
+      if (lock) {
+        lock.count -= 1;
+        if (lock.count <= 0) {
+          if (!lock.wasDisabled) sendBtn.disabled = false;
+          sendBtn.removeAttribute('data-ai-gov-disabled');
+          fileScanButtonLocks.delete(sendBtn);
         }
       }
-      if (results.length > 0) {
-        return results;
-      }
     }
-
-    // 2. Fallback to dataTransfer.files, filtering out virtual directory markers (e.g. 'Downloads')
-    if (dataTransfer.files && dataTransfer.files.length > 0) {
-      return Array.from(dataTransfer.files).filter(f => {
-        const isDirMarker = (!f.name || !f.name.includes('.')) && (f.size === 0 || f.name.toLowerCase() === 'downloads');
-        return !isDirMarker;
-      });
+    if (activeFileScanCount === 0) {
+      removeStatusChip();
+      removeFileCheckingOverlay();
     }
-
-    return [];
   }
 
   function handleFileInputChange(event) {
@@ -515,17 +596,11 @@
     }
     if (target && target.tagName === 'INPUT' && target.type === 'file' && target.files && target.files.length > 0) {
       lastInteractedFileInput = target;
-      const files = Array.from(target.files).filter(f => {
-        const isDirMarker = (!f.name || !f.name.includes('.')) && (f.size === 0 || f.name.toLowerCase() === 'downloads');
-        return !isDirMarker;
-      });
-      if (files.length > 0) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-
-        processFileGovernance(files, target, 'change');
-      }
+      const files = Array.from(target.files);
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      processFileGovernance(files, target, 'change');
     }
   }
 
@@ -536,36 +611,42 @@
     }
   }
 
-  async function handleFileDrop(event) {
+  function handleFileDrop(event) {
     if (isBypassingInterception) return;
 
-    if (event.dataTransfer) {
-      const files = await resolveTransferFiles(event.dataTransfer);
-      if (files.length > 0) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
+    if (!event.dataTransfer || !Array.from(event.dataTransfer.types || []).includes('Files')) return;
 
-        processFileGovernance(files, event.target, 'drop');
-      }
-    }
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    resolveTransferFiles(event.dataTransfer).then((files) => {
+      if (files.length === 0) throw new Error('No verifiable files were found in the drop.');
+      processFileGovernance(files, event.target, 'drop');
+    }).catch((error) => {
+      console.error('[AI Governance] Dropped files could not be resolved; original files remain blocked:', error);
+      showSecurityErrorModal('Dropped files could not be verified for security screening.', {
+        retry: () => {
+          const fileInput = document.querySelector('input[type="file"]');
+          if (fileInput) {
+            fileInput.click();
+          } else {
+            showStatusChip('Please drop the files again to retry security screening.');
+            setTimeout(removeStatusChip, 5000);
+          }
+        }
+      });
+    });
   }
 
   function handleFilePaste(event) {
     if (isBypassingInterception) return;
 
     if (event.clipboardData && event.clipboardData.files && event.clipboardData.files.length > 0) {
-      const files = Array.from(event.clipboardData.files).filter(f => {
-        const isDirMarker = (!f.name || !f.name.includes('.')) && (f.size === 0 || f.name.toLowerCase() === 'downloads');
-        return !isDirMarker;
-      });
-      if (files.length > 0) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-
-        processFileGovernance(files, event.target, 'paste');
-      }
+      const files = Array.from(event.clipboardData.files);
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      processFileGovernance(files, event.target, 'paste');
     }
   }
 
@@ -579,6 +660,7 @@
       chip.id = 'ai-gov-status-chip-root';
       chip.className = 'ai-gov-status-chip';
       chip.innerHTML = `<div class="ai-gov-chip-spinner"></div><span>${escapeHtml(text)}</span>`;
+      applySeTheme(chip);
       if (document.body) {
         document.body.appendChild(chip);
       }
@@ -619,21 +701,14 @@
       }
       hasUnverifiedAttachment = false;
     }
-    isScanningActive = true;
     const sendBtn = findSendButton();
-    if (sendBtn) {
-      sendBtn.disabled = true;
-      sendBtn.setAttribute('data-ai-gov-disabled', 'true');
-    }
+    lockFileScan(sendBtn);
 
+    let scanLocked = true;
     const unlockScanningState = () => {
-      isScanningActive = false;
-      removeStatusChip();
-      removeFileCheckingOverlay();
-      if (sendBtn && sendBtn.getAttribute('data-ai-gov-disabled')) {
-        sendBtn.disabled = false;
-        sendBtn.removeAttribute('data-ai-gov-disabled');
-      }
+      if (!scanLocked) return;
+      scanLocked = false;
+      unlockFileScan(sendBtn);
     };
 
     const readFileAsDataUrl = (file) => {
@@ -834,10 +909,11 @@
       return;
     }
 
-    const analyzableFiles = extractedFilesData.filter(item => !item.extractedData.isFolderOrDirectory);
-    if (analyzableFiles.length === 0) {
+    const analyzableFiles = extractedFilesData;
+    if (analyzableFiles.length !== files.length ||
+        analyzableFiles.some(item => item.extractedData.isFolderOrDirectory)) {
       unlockScanningState();
-      showSecurityErrorModal('No files could be verified for attachment.', {
+      showSecurityErrorModal('One or more selected files could not be verified for attachment.', {
         fileName: files.map(file => file.name).join(', '),
         retry: () => processFileGovernance(files, targetElement, eventType)
       });
@@ -1229,15 +1305,25 @@
   /**
    * Prompts user for text pre-flight processing with deduplication check.
    */
-  function processPromptSubmission(promptText, inputEl) {
+  function processPromptSubmission(promptText, inputEl, forceRetry = false) {
     const now = Date.now();
     // Deduplication check: ignore duplicate evaluation within 1500ms for exact same text
-    if (promptText === lastProcessedPrompt && (now - lastProcessedTime) < 1500) {
+    if (!forceRetry && promptText === lastProcessedPrompt && (now - lastProcessedTime) < 1500) {
       console.log('[AI Governance] Skipping duplicate evaluation request within 1500ms window.');
       return;
     }
     lastProcessedPrompt = promptText;
     lastProcessedTime = now;
+    const requestGeneration = ++promptRequestGeneration;
+    const retryCurrentPrompt = () => {
+      const currentInput = (inputEl && document.contains(inputEl)) ? inputEl : findPromptInput();
+      const currentText = getInputValue(currentInput);
+      if (currentInput && currentText.trim()) processPromptSubmission(currentText, currentInput, true);
+    };
+    const isCurrentPrompt = (expectedText = promptText) =>
+      requestGeneration === promptRequestGeneration &&
+      inputEl && document.contains(inputEl) &&
+      getInputValue(inputEl) === expectedText;
 
     safeSendMessage(
       {
@@ -1248,11 +1334,18 @@
         }
       },
       (response) => {
+        if (requestGeneration !== promptRequestGeneration) return;
+        if (!isCurrentPrompt()) {
+          showSecurityErrorModal('The prompt changed while security analysis was running. Review it and retry the security check.', {
+            retry: retryCurrentPrompt
+          });
+          return;
+        }
         const isValid = dispatchGovernanceDecision(response, {
           kind: 'prompt',
           originalText: promptText,
           onInvalid: () => showSecurityErrorModal(response?.error || 'The security check did not return a valid decision.', {
-            retry: () => processPromptSubmission(promptText, inputEl)
+            retry: retryCurrentPrompt
           }),
           onDecision: (decision) => handlePromptDecision(decision)
         });
@@ -1263,12 +1356,20 @@
     );
 
     function handlePromptDecision(data) {
+        const requireCurrentPrompt = () => {
+          if (isCurrentPrompt()) return true;
+          showSecurityErrorModal('The prompt changed after security analysis. Nothing was submitted.', {
+            retry: retryCurrentPrompt
+          });
+          return false;
+        };
         if (data.degradedMode) {
           showStatusChip(`Security scan is running in ${data.degradedMode} mode.`);
           setTimeout(removeStatusChip, 3000);
         }
 
         const handleSyntheticReplace = () => {
+          if (!requireCurrentPrompt()) return;
           const anonResult = (typeof generateSyntheticReplacement === 'function')
             ? generateSyntheticReplacement(promptText, data.regexMatches || [], data.llmResult || {})
             : null;
@@ -1277,7 +1378,7 @@
             : redactTextWithMatches(promptText, data.regexMatches);
           if (!syntheticText || syntheticText === promptText || containsAnyMatch(syntheticText, data.regexMatches)) {
             showSecurityErrorModal('Sensitive prompt data could not be safely replaced. Nothing was submitted.', {
-              retry: () => processPromptSubmission(promptText, inputEl)
+              retry: retryCurrentPrompt
             });
             return;
           }
@@ -1287,7 +1388,7 @@
           if (!activeInput || !setInputValue(activeInput, syntheticText) ||
               getInputValue(activeInput) !== syntheticText) {
             showSecurityErrorModal('The sanitized prompt could not be applied to the editor. Nothing was submitted.', {
-              retry: () => processPromptSubmission(promptText, inputEl)
+              retry: retryCurrentPrompt
             });
             return;
           }
@@ -1305,10 +1406,22 @@
               outboundAction: 'synthetic_replace',
               snippet: syntheticText.slice(0, 140)
             }
-          }, () => {});
+          }, (response) => {
+            if (!response || response.success !== true) {
+              showStatusChip('Prompt was sanitized, but the conversation record could not be saved.');
+              setTimeout(removeStatusChip, 5000);
+            }
+          });
 
           setTimeout(() => {
-            dispatchOriginalSubmission(activeInput);
+            if (requestGeneration === promptRequestGeneration &&
+                getInputValue(activeInput) === syntheticText) {
+              dispatchOriginalSubmission(activeInput);
+            } else {
+              showSecurityErrorModal('The sanitized prompt changed before it could be submitted.', {
+                retry: retryCurrentPrompt
+              });
+            }
           }, 150);
         };
 
@@ -1334,6 +1447,7 @@
             regexMatches: data.regexMatches,
             onReplaceWithSynthetic: handleSyntheticReplace,
             onRedactAndResend: () => {
+              if (!requireCurrentPrompt()) return;
               const textToSubmit = redactTextWithMatches(promptText, data.regexMatches);
               const activeInput = (inputEl && document.contains(inputEl)) ? inputEl : findPromptInput();
               if (!textToSubmit || textToSubmit !== data.redactedText || !activeInput ||
@@ -1341,13 +1455,20 @@
                   getInputValue(activeInput) !== textToSubmit ||
                   containsAnyMatch(textToSubmit, data.regexMatches)) {
                 showSecurityErrorModal('Prompt redaction could not be verified. Nothing was submitted.', {
-                  retry: () => processPromptSubmission(promptText, inputEl)
+                  retry: retryCurrentPrompt
                 });
                 return;
               }
               // Allow React 18 / Lexical 120ms to process state reconciliation and update composer state
               setTimeout(() => {
-                dispatchOriginalSubmission(activeInput);
+                if (requestGeneration === promptRequestGeneration &&
+                    getInputValue(activeInput) === textToSubmit) {
+                  dispatchOriginalSubmission(activeInput);
+                } else {
+                  showSecurityErrorModal('The sanitized prompt changed before it could be submitted.', {
+                    retry: retryCurrentPrompt
+                  });
+                }
               }, 120);
             },
             onDismiss: () => {
@@ -1357,7 +1478,7 @@
           });
         } else {
           // Action = 'allow'
-          dispatchOriginalSubmission(inputEl);
+          if (requireCurrentPrompt()) dispatchOriginalSubmission(inputEl);
         }
     }
   }
@@ -1422,6 +1543,7 @@
         <div class="ai-gov-checking-desc">Extracting text & running on-device AI inspection on <strong>${escapeHtml(fileName)}</strong></div>
       </div>
     `;
+    applySeTheme(overlay);
     document.body.appendChild(overlay);
   }
 
@@ -1524,6 +1646,7 @@
       </div>
     `;
 
+    applySeTheme(overlay);
     document.body.appendChild(overlay);
 
     document.getElementById('ai-gov-btn-close').addEventListener('click', () => {
@@ -1674,6 +1797,7 @@
     const banner = document.createElement('div');
     banner.className = 'ai-gov-inbound-banner';
     banner.setAttribute('role', 'alert');
+    applySeTheme(banner);
     banner.innerHTML = `
       <div class="ai-gov-inbound-icon">⚠</div>
       <div class="ai-gov-inbound-content">
@@ -1713,9 +1837,17 @@
         }
       },
       (response) => {
-        if (!response || !response.success || !response.data) return;
+        if (!response || !response.success || !response.data) {
+          showStatusChip('Inbound response monitoring is unavailable; this response was not verified.');
+          setTimeout(removeStatusChip, 5000);
+          return;
+        }
         if (response.data.isEliciting) {
           injectInboundComplianceBanner(messageNode, response.data);
+          if (response.data.auditLogged !== true || response.data.conversationLogged === false) {
+            showStatusChip('An elicitation warning was detected, but its local audit record could not be saved.');
+            setTimeout(removeStatusChip, 5000);
+          }
         }
       }
     );

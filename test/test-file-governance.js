@@ -460,6 +460,15 @@ async function testOnDeviceImageOcrGovernance() {
   assert.strictEqual(redactedResult.name, 'redacted_paper_authors.png', 'Redacted image must receive sanitized filename');
   assert.strictEqual(redactedResult.isRedactedImage, true, 'Image must be flagged as redacted');
   assert.strictEqual(redactedResult.redactedBoxesCount, 2, 'Both sensitive boxes must be covered by blackout');
+  await assert.rejects(
+    redactImageFile(
+      { name: 'paper_authors.png', type: 'image/png', size: 2048 },
+      detectedSensitiveMatches,
+      { words: [] }
+    ),
+    /No valid OCR bounding boxes/,
+    'Sensitive image redaction must fail when no verified OCR boxes are available.'
+  );
 
   console.log('  ✓ On-Device WebAssembly Image OCR Governance tests passed.');
 }
@@ -470,6 +479,8 @@ async function testImageFileGovernancePipelineWithLLMOff() {
   console.log('Testing Image File Governance Pipeline with LLM OFF & Fail-Closed Protection...');
 
   const prevChrome = global.chrome;
+  const prevAuditLogger = global.logAuditRecord;
+  global.logAuditRecord = async () => 1;
   global.chrome = {
     runtime: {
       getURL: (path) => `chrome-extension://mock-extension-id/${path}`,
@@ -565,6 +576,8 @@ async function testImageFileGovernancePipelineWithLLMOff() {
     console.log('  ✓ Image File Governance Pipeline with LLM OFF & Fail-Closed Protection tests passed.');
   } finally {
     global.chrome = prevChrome;
+    if (prevAuditLogger === undefined) delete global.logAuditRecord;
+    else global.logAuditRecord = prevAuditLogger;
   }
 }
 
@@ -608,35 +621,45 @@ async function testJupyterAndDirectorySafety() {
   assert.strictEqual(pyResult.unscannable, false, 'Python file MUST be scannable');
   assert.strictEqual(pyResult.text.includes('sigmoid'), true, 'Must extract python function code');
 
-  // 4. Directory Container / Virtual Shelf marker (e.g. 'Downloads')
+  // 4. Extensionless and zero-byte inputs are files unless explicitly resolved as directories.
   const dirMarkerResult = await extractTextFromFile({
     name: 'Downloads',
     size: 0,
     buffer: Buffer.alloc(0)
   });
-  assert.strictEqual(dirMarkerResult.isFolderOrDirectory, true, 'Downloads directory must be recognized as directory container');
-  assert.strictEqual(dirMarkerResult.unscannable, false, 'Directory container MUST NOT be marked unscannable');
+  assert.strictEqual(dirMarkerResult.isFolderOrDirectory, undefined,
+    'A name-based heuristic must not classify a user file as a directory.');
+  assert.strictEqual(dirMarkerResult.unscannable, true,
+    'An empty extensionless file must fail closed as unscannable.');
 
-  // 5. Batch Ingestion with Directory Container + Clean Notebook
-  // (Verifies that 'Downloads' does NOT trigger Fast-Fail BLOCK and allows clean notebook through)
-  const batchResult = await handleAnalyzeBatchFiles({
-    files: [
-      {
-        file: { name: 'Downloads', size: 0 },
-        extractedData: dirMarkerResult
-      },
-      {
-        file: { name: 'decision_tree.ipynb', size: 1024 },
-        extractedData: cleanIpynbResult
-      }
-    ],
-    destinationDomain: 'chatgpt.com'
+  const emptyTextFile = await extractTextFromFile({
+    name: 'empty.txt',
+    size: 0,
+    buffer: Buffer.alloc(0)
   });
+  assert.strictEqual(emptyTextFile.unscannable, false,
+    'A verified empty plain-text file remains scannable.');
 
-  assert.strictEqual(batchResult.action, 'allow', 'Batch with Downloads directory container + clean notebook MUST be ALLOWED');
-  assert.strictEqual(batchResult.riskScore, 0, 'Risk score must be 0 for clean notebook');
+  const unreadableFile = await extractTextFromFile({
+    name: 'unreadable.txt',
+    size: 1
+  });
+  assert.strictEqual(unreadableFile.unscannable, true,
+    'An extraction failure must not be treated as a directory or allowed.');
 
-  console.log('  ✓ Jupyter Notebook (.ipynb), Python (.py), and Directory Safety tests passed.');
+  await assert.rejects(
+    handleAnalyzeBatchFiles({
+      files: [
+        { extractedData: { ...dirMarkerResult, isFolderOrDirectory: true } },
+        { extractedData: cleanIpynbResult }
+      ],
+      destinationDomain: 'chatgpt.com'
+    }),
+    /directory entries cannot be skipped/,
+    'A batch containing an unverifiable entry must fail rather than silently skip it.'
+  );
+
+  console.log('  ✓ Jupyter Notebook (.ipynb), Python (.py), and Fail-Closed File Handling tests passed.');
 }
 
 async function runAllFileGovernanceTests() {
