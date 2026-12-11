@@ -139,8 +139,9 @@ const REGEX_CONFIG = [
   {
     category: 'national_id',
     label: 'National Identity / Social Security Number',
-    // US SSN (XXX-XX-XXXX) or Indian Aadhaar (XXXX XXXX XXXX / 12 digits)
-    pattern: /\b(?:\d{3}-\d{2}-\d{4}|\d{4}\s?\d{4}\s?\d{4})\b/g,
+    // US SSN (XXX-XX-XXXX) or Indian Aadhaar (exactly 3 groups of 4 digits or 12 digits),
+    // with lookaround boundaries to avoid greedy slicing inside 16-digit card/reference numbers.
+    pattern: /(?<!\d[-\s]?)\b(?:\d{3}-\d{2}-\d{4}|\d{4}[-\s]?\d{4}[-\s]?\d{4})\b(?![-\s]?\d)/g,
     severity: 'high'
   },
   {
