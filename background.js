@@ -87,20 +87,100 @@ async function getExtensionSettings() {
   return { ...DEFAULT_SETTINGS };
 }
 
-// Initialize settings on extension install
+const CACHE_REASON_DESCRIPTIONS = {
+  FIXED_FLOOR_CREDIT_CARD: 'Contains verified Credit Card financial data (Fixed Security Floor rule)',
+  FIXED_FLOOR_API_KEY: 'Contains API Keys / Secret Credentials (Fixed Security Floor rule)',
+  FIXED_FLOOR_PRIVATE_KEY: 'Contains Cryptographic Private Key / PEM block (Fixed Security Floor rule)',
+  FIXED_FLOOR_JWT_TOKEN: 'Contains JSON Web Token / Bearer Credential (Fixed Security Floor rule)',
+  FIXED_FLOOR_CVV_CODE: 'Contains Card Verification Value (CVV/CVC) (Fixed Security Floor rule)',
+  FIXED_FLOOR_PIN_PASSCODE: 'Contains ATM PIN or Secret Passcode (Fixed Security Floor rule)',
+  FIXED_FLOOR_NATIONAL_ID: 'Contains Social Security / National Identity Numbers (Fixed Security Floor rule)',
+  FIXED_FLOOR_DATABASE_URL: 'Contains Database Connection String / URI credentials (Fixed Security Floor rule)',
+  FIXED_FLOOR_UNSCANNABLE_FILE: 'File cannot be text-verified. Fail-Closed Security Policy enforced.',
+  FIXED_FLOOR_CRITICAL_RISK: 'Critical overall risk rating (exceeds fixed floor limit)',
+  RWFS_FAIL_CLOSED_BLOCK: 'On-device SLM timed out with syntactic risk indicators present; Risk-Weighted Fail-Safe enforced fail-closed BLOCK.',
+  TIMEOUT_DEGRADED: 'TIMEOUT_DEGRADED: On-device SLM timed out; zero syntactic risk indicators detected, permitted with degraded audit flag.'
+};
+
+/**
+ * Reconstructs user-facing policy reasons and descriptions purely from fixed cache reason codes
+ * and allowlisted category names (zero freeform text read from IndexedDB).
+ * @param {Array<{code: string, category: string}>} cachedReasons
+ * @returns {Array<Object>}
+ */
+function reconstructReasonsFromCache(cachedReasons = []) {
+  if (!Array.isArray(cachedReasons)) return [];
+  const safeCatFn = typeof sanitizeCategory === 'function' ? sanitizeCategory : (c => c || 'other_sensitive');
+
+  return cachedReasons.map(item => {
+    const code = (item && typeof item === 'object' && typeof item.code === 'string') ? item.code : 'POLICY_RULE';
+    const category = safeCatFn(item && typeof item === 'object' ? item.category : 'other_sensitive');
+
+    if (CACHE_REASON_DESCRIPTIONS[code]) {
+      const type = code.startsWith('FIXED_FLOOR_')
+        ? 'fixed_floor_violation'
+        : (code === 'RWFS_FAIL_CLOSED_BLOCK' || code === 'TIMEOUT_DEGRADED')
+          ? 'llm_timeout_failsafe'
+          : 'policy';
+      return { type, category, code, description: CACHE_REASON_DESCRIPTIONS[code] };
+    }
+    if (code === 'STRUCTURED_PATTERN') {
+      return {
+        type: 'structured_pattern',
+        category,
+        code,
+        description: `Detected structured pattern (${category})`
+      };
+    }
+    if (code === 'CONTEXTUAL_SENSITIVITY') {
+      return {
+        type: 'contextual_sensitivity',
+        category,
+        code,
+        description: `On-device AI flagged contextual sensitivity (${category})`
+      };
+    }
+    return {
+      type: 'policy',
+      category,
+      code: 'POLICY_RULE',
+      description: `Policy rule triggered (${category})`
+    };
+  });
+}
+
+function runStorageMaintenance({ clearCache = false } = {}) {
+  if (clearCache && typeof clearFileHashCache === 'function') {
+    clearFileHashCache().catch(() => {});
+  }
+  if (typeof scrubLegacyExtensionStorage === 'function') {
+    scrubLegacyExtensionStorage().catch(() => {});
+  }
+  if (typeof pruneExpiredAuditLogs === 'function') {
+    pruneExpiredAuditLogs(14).catch(() => {});
+  }
+  if (typeof pruneExpiredFileHashCache === 'function') {
+    pruneExpiredFileHashCache(14).catch(() => {});
+  }
+  if (typeof pruneExpiredConversationSessions === 'function') {
+    pruneExpiredConversationSessions(14).catch(() => {});
+  }
+}
+
+// Clear hash cache only on extension install/update; on browser startup let 14-day pruning manage cache lifetime
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onInstalled) {
   chrome.runtime.onInstalled.addListener(() => {
     chrome.storage.local.get(DEFAULT_SETTINGS, (stored) => {
       chrome.storage.local.set(stored, () => {
         console.log('[AI Governance] Service worker installed & policy storage initialized.');
-        if (typeof clearFileHashCache === 'function') {
-          clearFileHashCache().catch(() => {});
-        }
-        if (typeof pruneExpiredConversationSessions === 'function') {
-          pruneExpiredConversationSessions(14).catch(() => {});
-        }
+        runStorageMaintenance({ clearCache: true });
       });
     });
+  });
+}
+if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onStartup) {
+  chrome.runtime.onStartup.addListener(() => {
+    runStorageMaintenance({ clearCache: false });
   });
 }
 
@@ -317,37 +397,40 @@ async function handleAnalyzePrompt(payload) {
 
   const totalLatencyMs = Math.round(performance.now() - startTime);
 
-  // 6. Save Full Detail Record to Local IndexedDB (No server transmission of raw prompt)
-  const categories = [
+  // 6. Save privacy-preserving metadata to extension IndexedDB (zero raw prompt text or matched secrets)
+  const categories = Array.from(new Set([
     ...regexMatches.map(m => m.category),
     ...(llmResult && llmResult.sensitive ? [llmResult.category] : [])
-  ].filter(Boolean);
+  ].filter(Boolean)));
+  const timestamp = new Date().toISOString();
 
   await logAuditRecord({
-    timestamp: new Date().toISOString(),
-    promptText: promptText,
+    timestamp,
     destinationDomain: destinationDomain,
-    userRole: settings.userRole || 'engineering',
     riskScore: policyResult.riskScore,
     decision: policyResult.action,
-    explanation: explanation,
-    reasons: policyResult.reasons,
-    categories: Array.from(new Set(categories)),
+    categories,
+    regexMatches,
+    llmResult,
     fixedFloorTriggered: policyResult.fixedFloorTriggered,
     timeoutDegraded: Boolean(policyResult.timeoutDegraded),
     auditFlag: policyResult.auditFlag || null,
+    sourceType: 'prompt_submission',
     latencyMs: totalLatencyMs
   });
 
   if (typeof logConversationTurn === 'function') {
     await logConversationTurn({
       sessionId: payload.sessionId || `${destinationDomain}:active`,
-      timestamp: new Date().toISOString(),
+      timestamp,
       destinationDomain,
       direction: 'outbound',
       inboundElicitation: false,
+      decision: policyResult.action,
       outboundAction: policyResult.action,
-      snippet: (promptText || '').slice(0, 120)
+      categories,
+      regexMatches,
+      llmResult
     }).catch(() => {});
   }
 
@@ -395,28 +478,21 @@ async function handleAnalyzeInboundResponse(payload) {
         destinationDomain,
         direction: 'inbound',
         inboundElicitation: true,
+        categories: result.categories,
         elicitationCategories: result.categories,
-        outboundAction: null,
-        warning: result.warning,
-        snippet: responseText.slice(0, 180)
+        decision: 'warn',
+        outboundAction: null
       });
     }
 
     if (typeof logAuditRecord === 'function') {
       await logAuditRecord({
         timestamp,
-        promptText: `[INBOUND REVERSE-DLP] Assistant requested: ${result.categories.join(', ')}`,
         destinationDomain,
-        userRole: settings.userRole || 'engineering',
         riskScore: 80,
         decision: 'warn',
-        explanation: result.warning,
-        reasons: (result.matchedTriggers || []).map(t => ({
-          type: 'inbound_elicitation',
-          category: t.category,
-          description: t.label
-        })),
         categories: result.categories,
+        elicitationCategories: result.categories,
         sourceType: 'inbound_elicitation',
         latencyMs: result.latencyMs || 0
       });
@@ -493,28 +569,24 @@ async function handleAnalyzeImageText(payload) {
   const explanation = generateExplanation({ ...policyResult, fileName });
   const totalLatencyMs = Math.round(performance.now() - startTime);
 
-  const categories = [
+  const categories = Array.from(new Set([
     ...regexMatches.map(m => m.category),
     ...(llmResult && llmResult.sensitive ? [llmResult.category] : [])
-  ].filter(Boolean);
+  ].filter(Boolean)));
 
-  // 6. Save Full Detail Record to Local IndexedDB with sourceType: 'image_ocr'
+  // 6. Save privacy-preserving metadata to extension IndexedDB (zero raw OCR text or matched secrets)
   if (typeof logAuditRecord === 'function') {
     await logAuditRecord({
       timestamp: new Date().toISOString(),
-      promptText: `[IMAGE OCR: ${fileName}] ${extractedText.substring(0, 300)}`,
       destinationDomain: destinationDomain,
-      userRole: settings.userRole || 'engineering',
       riskScore: policyResult.riskScore,
       decision: policyResult.action,
-      explanation: explanation,
-      reasons: policyResult.reasons,
-      categories: Array.from(new Set(categories)),
+      categories,
+      regexMatches,
+      llmResult,
       fixedFloorTriggered: policyResult.fixedFloorTriggered,
       latencyMs: totalLatencyMs,
-      sourceType: 'image_ocr',
-      fileName: fileName,
-      fileType: fileName.split('.').pop()
+      sourceType: 'image_ocr'
     });
   }
 
@@ -732,12 +804,25 @@ async function handleAnalyzeFile(payload) {
     if (cached) {
       console.log(`[AI Governance Perf] SHA-256 Cache Hit (< 5ms) for '${fileName}' (Hash: ${fileHash.substring(0, 8)}...). Returning cached decision.`);
       const totalLatencyMs = Math.round(performance.now() - startTime);
+      const inMemoryRegexMatches = (cached.decision === 'redact' && settings.enableRegex !== false && typeof runRegexChecks === 'function' && text)
+        ? runRegexChecks(text)
+        : [];
+      const rebuiltReasons = reconstructReasonsFromCache(cached.reasons || []);
+      const cachedExplanation = typeof generateExplanation === 'function'
+        ? generateExplanation({
+            action: cached.decision,
+            riskScore: cached.riskScore,
+            reasons: rebuiltReasons,
+            fixedFloorTriggered: cached.fixedFloorTriggered,
+            fileName
+          })
+        : 'File evaluated previously.';
       return {
         action: cached.decision,
         riskScore: cached.riskScore,
-        explanation: `[CACHED RESULT] ${cached.explanation || 'File evaluated previously.'}`,
-        reasons: cached.reasons || [],
-        regexMatches: cached.regexMatches || [],
+        explanation: `[CACHED RESULT] ${cachedExplanation}`,
+        reasons: rebuiltReasons,
+        regexMatches: inMemoryRegexMatches,
         fileName: fileName,
         unscannable: cached.unscannable,
         fixedFloorTriggered: cached.fixedFloorTriggered,
@@ -790,15 +875,13 @@ async function handleAnalyzeFile(payload) {
 
     await logAuditRecord({
       timestamp: new Date().toISOString(),
-      promptText: `[FILE ATTACHMENT: ${fileName}] (Unscannable: ${reason})`,
       destinationDomain: destinationDomain,
-      userRole: settings.userRole || 'engineering',
       riskScore: policyResult.riskScore,
       decision: policyResult.action,
-      explanation: explanation,
-      reasons: policyResult.reasons,
       categories: ['unscannable_file'],
+      unscannable: true,
       fixedFloorTriggered: policyResult.fixedFloorTriggered,
+      sourceType: 'file_attachment',
       latencyMs: totalLatencyMs
     });
 
@@ -836,6 +919,7 @@ async function handleAnalyzeFile(payload) {
 
     const explanation = generateExplanation({ ...policyResult, fileName });
     const totalLatencyMs = Math.round(performance.now() - startTime);
+    const categories = Array.from(new Set(regexMatches.map(m => m.category)));
 
     const result = {
       action: policyResult.action,
@@ -850,20 +934,18 @@ async function handleAnalyzeFile(payload) {
     };
 
     if (fileHash && typeof saveFileHashCache === 'function') {
-      await saveFileHashCache({ hash: fileHash, ...result });
+      await saveFileHashCache({ hash: fileHash, ...result, categories });
     }
 
     await logAuditRecord({
       timestamp: new Date().toISOString(),
-      promptText: `[FILE ATTACHMENT: ${fileName}] Extracted Text Snippet: "${text.substring(0, 150)}..."`,
       destinationDomain: destinationDomain,
-      userRole: settings.userRole || 'engineering',
       riskScore: policyResult.riskScore,
       decision: policyResult.action,
-      explanation: explanation,
-      reasons: policyResult.reasons,
-      categories: Array.from(new Set(regexMatches.map(m => m.category))),
+      categories,
+      regexMatches,
       fixedFloorTriggered: policyResult.fixedFloorTriggered,
+      sourceType: 'file_attachment',
       latencyMs: totalLatencyMs
     });
 
@@ -913,6 +995,8 @@ async function handleAnalyzeFile(payload) {
     ...chunkLLMResults.filter(c => c.sensitive).map(c => c.category)
   ].filter(Boolean);
 
+  const uniqueCategories = Array.from(new Set(categories));
+
   const result = {
     action: policyResult.action,
     riskScore: policyResult.riskScore,
@@ -926,20 +1010,19 @@ async function handleAnalyzeFile(payload) {
   };
 
   if (fileHash && text && text.trim().length > 0 && !unscannable && typeof saveFileHashCache === 'function') {
-    await saveFileHashCache({ hash: fileHash, ...result });
+    await saveFileHashCache({ hash: fileHash, ...result, categories: uniqueCategories });
   }
 
   await logAuditRecord({
     timestamp: new Date().toISOString(),
-    promptText: `[FILE ATTACHMENT: ${fileName}] Extracted Text Snippet: "${text.substring(0, 150)}..."`,
     destinationDomain: destinationDomain,
-    userRole: settings.userRole || 'engineering',
     riskScore: policyResult.riskScore,
     decision: policyResult.action,
-    explanation: explanation,
-    reasons: policyResult.reasons,
-    categories: Array.from(new Set(categories)),
+    categories: uniqueCategories,
+    regexMatches,
+    chunkLLMResults,
     fixedFloorTriggered: policyResult.fixedFloorTriggered,
+    sourceType: 'file_attachment',
     latencyMs: totalLatencyMs
   });
 
@@ -1005,6 +1088,8 @@ if (typeof module !== 'undefined' && module.exports) {
     handleAnalyzeImageText,
     handleAnalyzeImageFile,
     runOffscreenOcr,
-    setupOffscreenDocument
+    setupOffscreenDocument,
+    runStorageMaintenance,
+    reconstructReasonsFromCache
   };
 }

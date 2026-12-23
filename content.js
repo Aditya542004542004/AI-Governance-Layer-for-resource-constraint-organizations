@@ -306,12 +306,7 @@
 
       const explanation = typeof generateExplanation === 'function' ? generateExplanation(policyResult) : 'Governance decision applied.';
 
-      if (typeof logAuditRecord === 'function') {
-        await logAuditRecord({
-          timestamp: new Date().toISOString(),
-          promptText, destinationDomain, riskScore: policyResult.riskScore, decision: policyResult.action, explanation
-        });
-      }
+      // Privacy invariant: NEVER write extension audit or prompt data to the host website's IndexedDB during fallback.
 
       callback({
         success: true,
@@ -408,14 +403,7 @@
       }) : { action: regexMatches.length > 0 ? 'block' : 'allow', riskScore: riskAnalysis.score, reasons: [] };
       const explanation = typeof generateExplanation === 'function' ? generateExplanation({ ...policyResult, fileName }) : 'Image OCR governance decision applied.';
 
-      if (typeof logAuditRecord === 'function') {
-        await logAuditRecord({
-          timestamp: new Date().toISOString(),
-          promptText: `[IMAGE OCR: ${fileName}] ${extractedText.substring(0, 300)}`,
-          destinationDomain, riskScore: policyResult.riskScore, decision: policyResult.action, explanation,
-          sourceType: 'image_ocr', fileName
-        });
-      }
+      // Privacy invariant: NEVER write extension audit or OCR data to the host website's IndexedDB during fallback.
 
       callback({
         success: true,
@@ -438,27 +426,14 @@
           ? detectInboundElicitationSync(responseText)
           : { isEliciting: false, categories: [], matchedTriggers: [], warning: '' };
 
-      if (inboundResult.isEliciting && typeof logConversationTurn === 'function') {
-        await logConversationTurn({
-          sessionId,
-          timestamp: new Date().toISOString(),
-          destinationDomain,
-          direction: 'inbound',
-          inboundElicitation: true,
-          elicitationCategories: inboundResult.categories || [],
-          warning: inboundResult.warning || '',
-          snippet: responseText.slice(0, 180)
-        }).catch(() => {});
-      }
+      // Privacy invariant: NEVER write conversation turns or response text into host webpage IndexedDB during fallback.
 
       callback({
         success: true,
         data: inboundResult
       });
     } else if (message.type === 'LOG_CONVERSATION_TURN') {
-      if (typeof logConversationTurn === 'function') {
-        await logConversationTurn(message.payload || {}).catch(() => {});
-      }
+      // Never persist extension session records into host site IndexedDB when background SW is unreachable.
       callback({ success: true, data: {} });
     } else {
       callback({ success: false, error: `Unsupported fallback message type: ${message.type}` });
@@ -469,6 +444,11 @@
    * Attaches submission and file upload event interceptors.
    */
   function attachInterceptors() {
+    // Purge any legacy AIGovernanceDB entries written into this host webpage origin by prior versions
+    if (typeof cleanupHostSiteLegacyStorage === 'function') {
+      cleanupHostSiteLegacyStorage().catch(() => {});
+    }
+
     document.addEventListener('keydown', handleKeyDown, true);
     document.addEventListener('pointerdown', handleSendButtonPrePointer, true);
     document.addEventListener('mousedown', handleSendButtonPrePointer, true);
@@ -1368,8 +1348,10 @@
               destinationDomain: window.location.hostname,
               direction: 'outbound',
               inboundElicitation: false,
+              decision: 'synthetic_replace',
               outboundAction: 'synthetic_replace',
-              snippet: syntheticText.slice(0, 140)
+              categories: Array.from(new Set((data.regexMatches || []).map(m => m.category).filter(Boolean))),
+              maskedValues: ['[REDACTED_SYNTHETIC_REPLACE]']
             }
           }, () => {});
 

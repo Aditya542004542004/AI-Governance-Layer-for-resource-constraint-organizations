@@ -172,10 +172,10 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!query) return true;
       const q = query.toLowerCase();
       return (
-        item.promptText?.toLowerCase().includes(q) ||
         item.decision?.toLowerCase().includes(q) ||
         item.destinationDomain?.toLowerCase().includes(q) ||
-        item.categories?.some(c => c.toLowerCase().includes(q))
+        item.categories?.some(c => c.toLowerCase().includes(q)) ||
+        item.maskedValues?.some(v => v.toLowerCase().includes(q))
       );
     });
 
@@ -186,7 +186,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     auditList.innerHTML = filtered.map(item => {
       const dateStr = new Date(item.timestamp).toLocaleString();
-      const promptSnippet = item.promptText ? (item.promptText.length > 80 ? item.promptText.substring(0, 80) + '...' : item.promptText) : '(empty)';
+      const maskedDisplay = Array.isArray(item.maskedValues) && item.maskedValues.length > 0
+        ? item.maskedValues.join(', ')
+        : (Array.isArray(item.categories) && item.categories.length > 0
+          ? item.categories.map(c => `[REDACTED_${String(c).toUpperCase()}]`).join(', ')
+          : '(no sensitive entities)');
       const categoriesText = item.categories && item.categories.length > 0 ? item.categories.join(', ') : 'None';
 
       return `
@@ -195,7 +199,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <span class="audit-badge ${item.decision}">${item.decision}</span>
             <span class="audit-time">${dateStr}</span>
           </div>
-          <div class="audit-prompt">"${escapeHtml(promptSnippet)}"</div>
+          <div class="audit-prompt">${escapeHtml(maskedDisplay)}</div>
           <div class="audit-meta">
             <span>Risk Score: <strong>${item.riskScore}/100</strong></span>
             <span>Target: <strong>${item.destinationDomain}</strong></span>
