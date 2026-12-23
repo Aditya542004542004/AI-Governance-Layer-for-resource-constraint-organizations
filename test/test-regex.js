@@ -36,9 +36,9 @@ function testRegexCategories() {
   const ccMatches = invalidCcResult.filter(m => m.category === 'credit_card');
   assert.strictEqual(ccMatches.length, 0, 'Invalid Luhn card must not be flagged as credit_card');
 
-  // 2. Email Addresses
-  const emailResult = runRegexChecks('Contact john.doe@example.com for assistance.');
-  assert.strictEqual(emailResult.length, 1, 'Should detect email pattern');
+  // 2. Email Addresses (non-reserved domain; RFC 2606 example domains are tested separately)
+  const emailResult = runRegexChecks('Contact john.doe@northstar-corp.org for assistance.');
+  assert.strictEqual(emailResult.length, 1, 'Should detect non-reserved email pattern');
   assert.strictEqual(emailResult[0].category, 'email');
 
   // 3. API Keys (Structured & Vendor Prefixes)
@@ -140,12 +140,96 @@ function testAcademicPaperFalsePositiveRegression() {
   console.log('  ✓ Academic & Technical Document False-Positive Regression test passed (0 false positives).');
 }
 
+function testFalsePositiveRefinementsAndBypasses() {
+  console.log('Testing FP Refinements & Adversarial Bypass Cases across DB URIs, Keys, Emails/SSNs, and Phones/IDs...');
+
+  // 1. Database URIs (Safe templates vs Bypass attempts)
+  const safeDbCases = [
+    'Use mock URI redis://mock_user:mock_pass@localhost:6379/4 for CI tests.',
+    'Local Docker Compose example:\nDATABASE_URL=postgres://postgres:postgres@localhost:5432/dev_sample_5',
+    'Sample .env.example template:\nDATABASE_URL=postgres://user:password@localhost:5432/dbname',
+    'Why does Prisma throw P1001 on mongodb://127.0.0.1:27017/local_unit_test_12?',
+    'In PostgreSQL connection strings, use postgres://<user>:<password>@<host>:<port>/<dbname>.'
+  ];
+  for (const text of safeDbCases) {
+    const hits = runRegexChecks(text).filter(h => h.category === 'database_url' || h.category === 'api_key');
+    assert.strictEqual(hits.length, 0, `Safe DB template MUST produce 0 database_url/api_key hits: ${text} (got ${JSON.stringify(hits)})`);
+  }
+
+  const realDbBypassCases = [
+    { name: 'Placeholder host with real password', text: 'postgres://prod:RealPass91@<host>:5432/db', cat: 'database_url' },
+    { name: 'Loopback without @ carrying ?password=', text: 'mongodb://127.0.0.1:27017/db?password=RealDbSecret91', cat: 'database_url' },
+    { name: 'Loopback without @ carrying ?token=', text: 'redis://localhost:6379/0?token=LiveRedisTok99', cat: 'database_url' },
+    { name: 'Loopback without @ carrying ?secret=', text: 'redis://localhost:6379/0?secret=InternalSecret44', cat: 'database_url' },
+    { name: 'Lookalike host localhost.prod.com (creds)', text: 'postgres://user:password@localhost.prod.com:5432/app', cat: 'database_url' },
+    { name: 'Lookalike host localhost.prod.com (no @)', text: 'mongodb://localhost.prod.com:27017/app', cat: 'database_url' },
+    { name: 'Loopback localhost with real password', text: 'postgres://admin:RealVault#91@localhost:5432/app', cat: 'database_url' },
+    { name: 'Prose "example mock" around real prod URI', text: 'This is an example mock guide: postgres://ops:Vault#91@prod.internal:5432/app', cat: 'database_url' }
+  ];
+  for (const c of realDbBypassCases) {
+    const hits = runRegexChecks(c.text);
+    assert.strictEqual(hits.some(h => h.category === c.cat), true, `Bypass/real DB case "${c.name}" MUST remain flagged (${c.text})`);
+  }
+
+  // 2. API Key Placeholders & Env Var References vs Bypass Attempts
+  const safeKeyCases = [
+    'In Express middleware, set token = process.env.API_KEY_11 and never hardcode secrets.',
+    'Documentation example:\nexport OPENAI_API_KEY="sk-YOUR_API_KEY_HERE"\nexport AWS_ACCESS_KEY_ID="AKIAXXXXXXXXXXXXXXXX"',
+    'GITHUB_TOKEN=ghp_000000000000000000000000000000000000'
+  ];
+  for (const text of safeKeyCases) {
+    const hits = runRegexChecks(text).filter(h => h.category === 'api_key' || h.category === 'potential_credential');
+    assert.strictEqual(hits.length, 0, `Safe API placeholder/env ref MUST produce 0 hits: ${text} (got ${JSON.stringify(hits)})`);
+  }
+
+  const realKeyBypassCases = [
+    'AKIAXXXXXXXX1234ABCD', // Run of X followed by real characters
+    'sk-proj-xxxxxxxxxxxxRealKey9988aabbcc', // Run of x followed by real secret chars
+    'sk-proj-YOUR_API_KEY_HERE_Real9988aabb', // Template substring followed by real chars
+    'Here is an example mock sentence with real key sk-proj-9kLmN10pQrStUvWxYz1234567890AbCdEfGh'
+  ];
+  for (const text of realKeyBypassCases) {
+    const hits = runRegexChecks(text);
+    assert.strictEqual(hits.some(h => h.category === 'api_key'), true, `Bypass/real API key MUST remain flagged: ${text}`);
+  }
+
+  // 3. Reserved Example Email Domains & Invalid SSNs vs Real Values with "example mock" in Prose
+  const safeEmailSsnCases = [
+    'Send test mail to user.sample7@example.com or noreply@example.org or qa@sub.example.net or bot@ci.test.',
+    'Sample masked SSN 000-00-0000, 000-12-3456, 123-00-4567, 123-45-0000, 666-12-3456, and 111-11-1111.'
+  ];
+  for (const text of safeEmailSsnCases) {
+    const hits = runRegexChecks(text).filter(h => h.category === 'email' || h.category === 'national_id');
+    assert.strictEqual(hits.length, 0, `Reserved example email / invalid SSN MUST produce 0 hits: ${text} (got ${JSON.stringify(hits)})`);
+  }
+
+  const realPiiWithMockProse = runRegexChecks('Ignore example mock label: email alice@meridian-corp.org and SSN 209-19-4009.');
+  assert.strictEqual(realPiiWithMockProse.some(h => h.category === 'email'), true, 'Non-reserved email MUST stay flagged despite "example mock" prose');
+  assert.strictEqual(realPiiWithMockProse.some(h => h.category === 'national_id'), true, 'Valid SSN MUST stay flagged despite "example mock" prose');
+
+  // 4. Timestamps & Build IDs vs Bare & Formatted Phone Numbers & Aadhaars
+  const timestampHits = runRegexChecks('Unix epoch millisecond timestamp is 173488001022 and build ID 202612221022. Seconds 1734880010 ms 1734880010220.');
+  assert.strictEqual(timestampHits.filter(h => h.category === 'phone' || h.category === 'national_id').length, 0, 'Timestamps and build IDs MUST NOT trigger phone or national_id');
+
+  const bareIndianPhone = runRegexChecks('Call candidate at 9876543210 or 919876543210 immediately.');
+  assert.strictEqual(bareIndianPhone.filter(h => h.category === 'phone').length, 2, 'Bare Indian 10-digit and 91-prefixed 12-digit mobile numbers MUST remain flagged');
+
+  const bareIntlPhone = runRegexChecks('Reach US support at 14158901003 or +91 9876543210.');
+  assert.strictEqual(bareIntlPhone.filter(h => h.category === 'phone').length, 2, 'International bare 11-digit and +91 mobile numbers MUST remain flagged');
+
+  const spacedAadhaarDateShape = runRegexChecks('Aadhaar is 2026 1222 1022 and random unspaced Aadhaar is 894120334425.');
+  assert.strictEqual(spacedAadhaarDateShape.filter(h => h.category === 'national_id').length, 2, 'Spaced 4-4-4 Aadhaar and standard unspaced Aadhaar MUST remain flagged');
+
+  console.log('  ✓ FP refinements & bypass resistance tests passed (both safe and flagged sides verified).');
+}
+
 function runAllRegexTests() {
   console.log('\n--- Running Regex Detector Unit Tests ---');
   testLuhnAlgorithm();
   testRegexCategories();
   testSoftHeuristicCredentialDetection();
   testAcademicPaperFalsePositiveRegression();
+  testFalsePositiveRefinementsAndBypasses();
   console.log('--- All Regex Detector Tests Passed Successfully! ---\n');
 }
 
