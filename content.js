@@ -16,71 +16,583 @@
   }
   window.__AI_GOVERNANCE_INJECTED__ = true;
 
-  let isBypassingInterception = false;
+  let approvedPromptDispatch = null;
+  let approvedFileDispatch = null;
+  let activePromptInspectionKey = '';
+  let activePromptInspectionAt = 0;
   let isScanningActive = false;
-  let lastProcessedPrompt = '';
-  let lastProcessedTime = 0;
   let lastInteractedFileInput = null;
 
   console.log('[AI Governance] Content script active with File Upload Governance on:', window.location.hostname);
+
+  const EXCLUDED_CONTAINER_SELECTOR = [
+    '#ai-gov-modal-root',
+    '#ai-gov-checking-root',
+    '#ai-gov-status-chip-root',
+    'dialog',
+    '[role="dialog"]',
+    '[aria-modal="true"]',
+    '[role="alertdialog"]',
+    '[role="alert"]',
+    'nav',
+    'aside',
+    'header',
+    'footer'
+  ].join(', ');
+
+  const CONVERSATION_TURN_SELECTOR = [
+    '[data-message-author-role="assistant"]',
+    '[data-testid^="conversation-turn"]',
+    'article[data-testid*="turn"]',
+    'model-response',
+    '.response-container',
+    '[data-test-id*="response"]',
+    '[data-testid="assistant-message"]',
+    '.font-claude-response',
+    '.font-claude-message',
+    '[data-test-render-count]',
+    '[class*="assistant-turn"]',
+    '[class*="message-turn"]'
+  ].join(', ');
+
+  const USER_TURN_SELECTOR = [
+    '[data-message-author-role="user"]',
+    '[data-testid="user-message"]',
+    'user-query',
+    '.query-content',
+    '[data-test-id*="query"]',
+    '.font-user-message',
+    '[class*="user-message"]',
+    '[class*="user-turn"]'
+  ].join(', ');
+
+  const ALL_TURN_SELECTOR = [
+    '[data-message-author-role="user"]',
+    '[data-message-author-role="assistant"]',
+    '[data-testid="user-message"]',
+    '[data-testid="assistant-message"]',
+    'user-query',
+    'model-response',
+    '.font-user-message',
+    '.font-claude-response',
+    '.font-claude-message'
+  ].join(', ');
+
+  function normalizeControlText(value) {
+    return String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  function getButtonLabelInfo(button) {
+    if (!button) return { text: '', ariaLabel: '', title: '', dataTestId: '' };
+    const rawText = (button.innerText !== undefined && button.innerText !== '') ? button.innerText : button.textContent;
+    return {
+      text: normalizeControlText(rawText),
+      ariaLabel: normalizeControlText(button.getAttribute ? button.getAttribute('aria-label') : ''),
+      title: normalizeControlText(button.getAttribute ? button.getAttribute('title') : ''),
+      dataTestId: normalizeControlText(
+        button.getAttribute
+          ? (button.getAttribute('data-testid') || button.getAttribute('data-test-id'))
+          : ''
+      )
+    };
+  }
+
+  function isExcludedControlContainer(el) {
+    if (!el) return true;
+    if (typeof el.closest === 'function' && el.closest(EXCLUDED_CONTAINER_SELECTOR)) {
+      return true;
+    }
+
+    let curr = el;
+    let steps = 0;
+    while (curr && curr !== document.body && curr !== document.documentElement && steps < 10) {
+      const tag = (curr.tagName || '').toUpperCase();
+      if (tag === 'MAIN' || (curr.getAttribute && curr.getAttribute('role') === 'main')) {
+        break;
+      }
+      const attrBlob = [
+        curr.id || '',
+        typeof curr.className === 'string' ? curr.className : '',
+        curr.getAttribute ? (curr.getAttribute('data-testid') || '') : '',
+        curr.getAttribute ? (curr.getAttribute('data-test-id') || '') : '',
+        curr.getAttribute ? (curr.getAttribute('aria-label') || '') : ''
+      ].join(' ').toLowerCase();
+
+      if (/\b(settings?|preferences?|profile|memory|custom-instructions?|account|billing|toast|error-dialog|error-banner|error-card|error-modal|auth-modal|login)\b/.test(attrBlob)) {
+        return true;
+      }
+      curr = curr.parentElement;
+      steps++;
+    }
+    return false;
+  }
+
+  function isMainComposerElement(el) {
+    if (!el) return false;
+    if (el.id === 'prompt-textarea') return true;
+    if (typeof el.closest === 'function' && el.closest('#prompt-textarea')) return true;
+    const hostname = window.location.hostname;
+    if (hostname.includes('gemini.google.com') && typeof el.closest === 'function' && el.closest('rich-textarea')) {
+      return !el.closest(USER_TURN_SELECTOR);
+    }
+    return false;
+  }
+
+  function findFirstBottomEditable(selectors) {
+    for (const sel of selectors) {
+      const els = typeof document.querySelectorAll === 'function'
+        ? Array.from(document.querySelectorAll(sel))
+        : [];
+      for (const el of els) {
+        const insideTurn = typeof el.closest === 'function' && (el.closest(USER_TURN_SELECTOR) || el.closest(CONVERSATION_TURN_SELECTOR));
+        if (!insideTurn && !isExcludedControlContainer(el)) {
+          return el;
+        }
+      }
+    }
+    return null;
+  }
+
+  function findBottomPromptInput() {
+    const hostname = window.location.hostname;
+
+    if (hostname.includes('chatgpt.com') || hostname.includes('openai.com')) {
+      return findFirstBottomEditable([
+        '#prompt-textarea',
+        'textarea[tabindex="0"]',
+        'div[contenteditable="true"]'
+      ]);
+    }
+
+    if (hostname.includes('gemini.google.com')) {
+      return findFirstBottomEditable([
+        'rich-textarea div[contenteditable="true"]',
+        'div.ql-editor[contenteditable="true"]',
+        'rich-textarea p',
+        'div[contenteditable="true"]',
+        '.input-area textarea',
+        'textarea'
+      ]);
+    }
+
+    if (hostname.includes('claude.ai')) {
+      return findFirstBottomEditable([
+        'fieldset div[contenteditable="true"]',
+        'div[contenteditable="true"]'
+      ]);
+    }
+
+    return findFirstBottomEditable(['textarea', 'div[contenteditable="true"]']);
+  }
+
+  function isEditableElement(el) {
+    if (!el) return false;
+    if (el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true') || el.readOnly) {
+      return false;
+    }
+    return el.tagName === 'TEXTAREA' ||
+           el.isContentEditable === true ||
+           (el.getAttribute && el.getAttribute('contenteditable') === 'true');
+  }
+
+  /**
+   * Resolves an inline message edit box associated with a Save / Save & Submit / Update / Send button.
+   * Returns null for unrelated Save buttons (Settings, dialogs, profile forms, etc.).
+   */
+  function findInlineEditContext(button) {
+    if (!button || isExcludedControlContainer(button)) return null;
+
+    const { text, ariaLabel, dataTestId } = getButtonLabelInfo(button);
+    const matchesEditText =
+      text === 'save' ||
+      text === 'save & submit' ||
+      text === 'save and submit' ||
+      text === 'update' ||
+      text === 'send' ||
+      text === 'submit';
+    const matchesEditAttr =
+      /^(save(\s*(&|and)\s*submit)?|update|save edit|submit edit|send edit|send)$/.test(ariaLabel) ||
+      /^(save|save-submit|save-and-submit|update|edit-submit|edit-save|send-edit)/.test(dataTestId);
+
+    if (!matchesEditText && !matchesEditAttr) return null;
+
+    let curr = button.parentElement;
+    let depth = 0;
+    while (curr && curr !== document.body && curr !== document.documentElement && depth < 7) {
+      const tag = (curr.tagName || '').toUpperCase();
+      if (tag === 'MAIN' || (curr.getAttribute && curr.getAttribute('role') === 'main')) {
+        break;
+      }
+      if (isExcludedControlContainer(curr)) {
+        return null;
+      }
+
+      // Stop if this ancestor spans multiple conversation turns
+      const nestedTurns = typeof curr.querySelectorAll === 'function'
+        ? curr.querySelectorAll('[data-message-author-role], [data-testid^="conversation-turn"], model-response, [data-testid="assistant-message"], user-query')
+        : [];
+      if (nestedTurns.length > 1) {
+        break;
+      }
+
+      // Non-edit settings/profile forms commonly contain text/email/password inputs or selects
+      const formInputs = typeof curr.querySelectorAll === 'function'
+        ? Array.from(curr.querySelectorAll('input, select')).filter(inp => {
+            const t = ((inp.getAttribute && inp.getAttribute('type')) || inp.type || 'text').toLowerCase();
+            return t !== 'hidden' && t !== 'file';
+          })
+        : [];
+      if (formInputs.length > 0) {
+        curr = curr.parentElement;
+        depth++;
+        continue;
+      }
+
+      const editables = typeof curr.querySelectorAll === 'function'
+        ? Array.from(curr.querySelectorAll('textarea, [contenteditable="true"]')).filter(el => {
+            return isEditableElement(el) && !isMainComposerElement(el);
+          })
+        : [];
+
+      if (editables.length === 1) {
+        const candidateInput = editables[0];
+        const insideTurnOrEdit = Boolean(
+          (typeof curr.closest === 'function' && curr.closest(
+            '[data-message-author-role="user"], [data-testid="user-message"], user-query, [data-testid^="conversation-turn"], article, [class*="edit"], [data-testid*="edit"], [class*="message"], [class*="turn"]'
+          )) ||
+          (typeof curr.matches === 'function' && curr.matches(
+            '[data-message-author-role="user"], [data-testid="user-message"], user-query, [data-testid^="conversation-turn"], article, [class*="edit"], [data-testid*="edit"], [class*="message"], [class*="turn"]'
+          ))
+        );
+
+        const hasCancelSibling = typeof curr.querySelectorAll === 'function' &&
+          Array.from(curr.querySelectorAll('button, [role="button"]')).some(b => {
+            if (b === button) return false;
+            const info = getButtonLabelInfo(b);
+            return info.text === 'cancel' || info.ariaLabel === 'cancel';
+          });
+
+        // For bare "Send"/"Submit", require an explicit turn/edit/cancel context AND confirm candidateInput isn't the bottom composer
+        const bottomComposer = findBottomPromptInput();
+        const isDistinctFromBottom = !bottomComposer || candidateInput !== bottomComposer;
+
+        if (isDistinctFromBottom && (insideTurnOrEdit || hasCancelSibling)) {
+          return {
+            kind: 'edit',
+            inputEl: candidateInput,
+            submitButton: button
+          };
+        }
+      }
+
+      curr = curr.parentElement;
+      depth++;
+    }
+
+    return null;
+  }
+
+  function findInlineEditButtonForInput(inputEl) {
+    if (!inputEl || isMainComposerElement(inputEl)) return null;
+    let curr = inputEl.parentElement;
+    let depth = 0;
+    while (curr && curr !== document.body && curr !== document.documentElement && depth < 6) {
+      if (isExcludedControlContainer(curr)) return null;
+      const buttons = typeof curr.querySelectorAll === 'function'
+        ? Array.from(curr.querySelectorAll('button, [role="button"]'))
+        : [];
+      for (const btn of buttons) {
+        const ctx = findInlineEditContext(btn);
+        if (ctx && ctx.inputEl === inputEl) {
+          return btn;
+        }
+      }
+      curr = curr.parentElement;
+      depth++;
+    }
+    return null;
+  }
+
+  function isMainSendButton(button) {
+    if (!button || isExcludedControlContainer(button)) return false;
+    const { text, ariaLabel, dataTestId } = getButtonLabelInfo(button);
+    const btnType = normalizeControlText(button.getAttribute ? button.getAttribute('type') : '');
+
+    if (
+      dataTestId.includes('send') ||
+      dataTestId.includes('submit') ||
+      ariaLabel.includes('send') ||
+      ariaLabel.includes('submit') ||
+      (button.classList && (button.classList.contains('send-button') || button.classList.contains('send-button-container')))
+    ) {
+      return true;
+    }
+
+    const bottomComposer = findBottomPromptInput();
+    const buttonForm = typeof button.closest === 'function' ? button.closest('form') : null;
+    const composerForm = bottomComposer && typeof bottomComposer.closest === 'function' ? bottomComposer.closest('form') : null;
+
+    if (btnType === 'submit') {
+      if (buttonForm && composerForm && buttonForm === composerForm) {
+        return true;
+      }
+      return false;
+    }
+
+    if (text === 'send' || text === 'submit') {
+      if (buttonForm && composerForm && buttonForm === composerForm) {
+        return true;
+      }
+      if (bottomComposer && bottomComposer.parentElement && button.parentElement &&
+          (bottomComposer.parentElement === button.parentElement || bottomComposer.parentElement.contains(button))) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Resolves whether a clicked button submits an inline edited message OR the main prompt composer.
+   */
+  function resolveSubmissionTarget(target) {
+    if (!target) return null;
+    const button = typeof target.closest === 'function' ? target.closest('button, [role="button"]') : null;
+    if (!button || isExcludedControlContainer(button)) return null;
+
+    // 1. Inline edited message Save / Save & Submit / Update / Send takes priority
+    const editCtx = findInlineEditContext(button);
+    if (editCtx) {
+      return editCtx;
+    }
+
+    // 2. Main composer send button
+    if (isMainSendButton(button)) {
+      const bottomInput = findBottomPromptInput() || findPromptInput();
+      if (!bottomInput) return null;
+      return {
+        kind: 'prompt',
+        inputEl: bottomInput,
+        submitButton: button
+      };
+    }
+
+    return null;
+  }
+
+  function findConversationTurnForButton(button) {
+    if (!button || isExcludedControlContainer(button)) return null;
+    if (typeof button.closest !== 'function') return null;
+
+    const turnNode = button.closest(CONVERSATION_TURN_SELECTOR);
+    if (!turnNode || isExcludedControlContainer(turnNode)) return null;
+
+    // Never match composer buttons accidentally nested inside turn wrappers
+    if (button.closest('#prompt-textarea, rich-textarea') || isMainSendButton(button)) {
+      return null;
+    }
+
+    return turnNode;
+  }
+
+  function resolveRegenerateTarget(target) {
+    if (!target) return null;
+    const button = typeof target.closest === 'function' ? target.closest('button, [role="button"]') : null;
+    if (!button || isExcludedControlContainer(button)) return null;
+
+    const { text, ariaLabel, title, dataTestId } = getButtonLabelInfo(button);
+    const matchesRegenerateLabel =
+      /\bregenerate\b/.test(text) ||
+      /\bregenerate\b/.test(ariaLabel) ||
+      /\bregenerate\b/.test(title) ||
+      /regenerate|retry/.test(dataTestId) ||
+      /^(retry|try again)$/.test(text) ||
+      /\b(retry|try again)\b/.test(ariaLabel) ||
+      /\b(retry|try again)\b/.test(title);
+
+    if (!matchesRegenerateLabel) return null;
+
+    // Strictly require the control to belong to a conversation turn (prevents blocking error dialogs / network retry buttons)
+    const turnNode = findConversationTurnForButton(button);
+    if (!turnNode) return null;
+
+    return {
+      kind: 'regenerate',
+      button,
+      turnNode
+    };
+  }
+
+  function isLikelyAvatarImage(img) {
+    if (!img) return false;
+    const alt = normalizeControlText(img.getAttribute ? img.getAttribute('alt') : '');
+    const cls = normalizeControlText(typeof img.className === 'string' ? img.className : '');
+    const testId = normalizeControlText(img.getAttribute ? img.getAttribute('data-testid') : '');
+    const src = normalizeControlText(img.getAttribute ? img.getAttribute('src') : '');
+    return alt === 'user' ||
+           alt.includes('avatar') ||
+           alt.includes('profile') ||
+           cls.includes('avatar') ||
+           testId.includes('avatar') ||
+           src.includes('avatar');
+  }
+
+  function detectTurnAttachments(userTurnNode) {
+    if (!userTurnNode || typeof userTurnNode.querySelectorAll !== 'function') {
+      return { hasUnreadableAttachment: false, attachmentLabels: [] };
+    }
+
+    const labels = new Set();
+    const attachmentEls = userTurnNode.querySelectorAll([
+      '[data-testid*="attachment"]',
+      '[data-testid*="file"]',
+      '[class*="attachment"]',
+      '[class*="file-chip"]',
+      '[class*="file-card"]',
+      'uploaded-file',
+      'file-chip',
+      'a[download]',
+      '[aria-label*="attachment" i]',
+      '[aria-label*="uploaded" i]',
+      'canvas',
+      'video',
+      'audio',
+      'embed',
+      'object'
+    ].join(', '));
+
+    attachmentEls.forEach(el => {
+      const label = (
+        (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('download') || el.getAttribute('title'))) ||
+        el.innerText ||
+        el.textContent ||
+        el.tagName ||
+        'attachment'
+      ).replace(/\s+/g, ' ').trim();
+      if (label) labels.add(label.slice(0, 80));
+    });
+
+    const imgs = userTurnNode.querySelectorAll('img');
+    imgs.forEach(img => {
+      if (!isLikelyAvatarImage(img)) {
+        const alt = (img.getAttribute && img.getAttribute('alt')) || '';
+        labels.add(alt ? `image (${alt.slice(0, 50)})` : 'image attachment');
+      }
+    });
+
+    return {
+      hasUnreadableAttachment: labels.size > 0,
+      attachmentLabels: Array.from(labels)
+    };
+  }
+
+  function extractTurnTextClean(userTurnNode) {
+    if (!userTurnNode) return '';
+    if (typeof userTurnNode.cloneNode === 'function') {
+      const clone = userTurnNode.cloneNode(true);
+      if (typeof clone.querySelectorAll === 'function') {
+        clone.querySelectorAll('button, svg, .ai-gov-inbound-banner, [role="tooltip"], .sr-only').forEach(el => el.remove());
+      }
+      return ((clone.innerText !== undefined && clone.innerText !== '') ? clone.innerText : (clone.textContent || '')).trim();
+    }
+    return ((userTurnNode.innerText !== undefined && userTurnNode.innerText !== '') ? userTurnNode.innerText : (userTurnNode.textContent || '')).trim();
+  }
+
+  function findPrecedingUserTurnNode(turnNode, button) {
+    // 1. Combined turn container (e.g. Gemini .conversation-container holding both user-query and model-response)
+    if (turnNode && typeof turnNode.querySelector === 'function') {
+      const embeddedUsers = Array.from(turnNode.querySelectorAll(USER_TURN_SELECTOR));
+      if (embeddedUsers.length > 0) {
+        return embeddedUsers[embeddedUsers.length - 1];
+      }
+    }
+
+    // 2. Walk ordered conversation nodes to find the user turn immediately preceding the assistant response
+    const allNodes = typeof document.querySelectorAll === 'function'
+      ? Array.from(document.querySelectorAll(ALL_TURN_SELECTOR))
+      : [];
+
+    if (allNodes.length === 0) return null;
+
+    // Identify the assistant turn anchor index matching turnNode / containing button
+    let anchorIndex = -1;
+    for (let i = 0; i < allNodes.length; i++) {
+      const node = allNodes[i];
+      if (node === turnNode || (turnNode && turnNode.contains && turnNode.contains(node)) || (node.contains && node.contains(button))) {
+        anchorIndex = i;
+      }
+    }
+
+    if (anchorIndex === -1 && typeof button.compareDocumentPosition === 'function') {
+      // Find last message node appearing before the button in DOM order
+      for (let i = allNodes.length - 1; i >= 0; i--) {
+        const pos = allNodes[i].compareDocumentPosition(button);
+        // DOCUMENT_POSITION_FOLLOWING (4) means button follows allNodes[i]
+        if (pos & 4) {
+          anchorIndex = i;
+          break;
+        }
+      }
+    }
+
+    const startSearch = anchorIndex >= 0 ? anchorIndex : allNodes.length - 1;
+    for (let i = startSearch; i >= 0; i--) {
+      const candidate = allNodes[i];
+      if (typeof candidate.matches === 'function' && candidate.matches(USER_TURN_SELECTOR)) {
+        return candidate;
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Extracts the earlier user turn prompt text and attachment flags for a Regenerate/Retry click.
+   */
+  function extractRegenerateContext(button) {
+    const turnNode = findConversationTurnForButton(button);
+    if (!turnNode) return null;
+
+    const userTurnNode = findPrecedingUserTurnNode(turnNode, button);
+    const sourceText = userTurnNode ? extractTurnTextClean(userTurnNode) : '';
+    const { hasUnreadableAttachment, attachmentLabels } = detectTurnAttachments(userTurnNode);
+
+    return {
+      button,
+      turnNode,
+      userTurnNode,
+      sourceText,
+      hasUnreadableAttachment,
+      attachmentLabels
+    };
+  }
 
   /**
    * Locates the active AI prompt input box based on domain-specific selectors.
    * @returns {HTMLElement|null}
    */
   function findPromptInput() {
-    // Check if active element is already the prompt input/composer
-    if (document.activeElement && 
-        (document.activeElement.tagName === 'TEXTAREA' || 
-         document.activeElement.isContentEditable || 
-         document.activeElement.getAttribute('contenteditable') === 'true')) {
-      const parentEditable = document.activeElement.closest('#prompt-textarea') || document.activeElement;
+    // Check if active element is already a valid editable prompt/edit box (not inside excluded dialogs/settings)
+    if (document.activeElement &&
+        isEditableElement(document.activeElement) &&
+        !isExcludedControlContainer(document.activeElement)) {
+      const parentEditable = (typeof document.activeElement.closest === 'function' && document.activeElement.closest('#prompt-textarea')) || document.activeElement;
       return parentEditable;
     }
 
-    const hostname = window.location.hostname;
-
-    if (hostname.includes('chatgpt.com') || hostname.includes('openai.com')) {
-      return document.querySelector('#prompt-textarea') ||
-             document.querySelector('textarea[tabindex="0"]') ||
-             document.querySelector('div[contenteditable="true"]');
-    }
-
-    if (hostname.includes('gemini.google.com')) {
-      return document.querySelector('rich-textarea div[contenteditable="true"]') ||
-             document.querySelector('div.ql-editor[contenteditable="true"]') ||
-             document.querySelector('rich-textarea p') ||
-             document.querySelector('div[contenteditable="true"]') ||
-             document.querySelector('.input-area textarea') ||
-             document.querySelector('textarea');
-    }
-
-    if (hostname.includes('claude.ai')) {
-      return document.querySelector('div[contenteditable="true"]') ||
-             document.querySelector('fieldset div[contenteditable="true"]');
-    }
-
-    // Fallback search
-    return document.querySelector('textarea') || document.querySelector('div[contenteditable="true"]');
+    return findBottomPromptInput();
   }
 
   function isSendButtonElement(target) {
-    if (!target) return false;
-    const button = target.closest('button, [role="button"]');
-    if (!button) return false;
-
-    const dataTestId = (button.getAttribute('data-testid') || '').toLowerCase();
-    const ariaLabel = (button.getAttribute('aria-label') || '').toLowerCase();
-    const btnType = (button.getAttribute('type') || '').toLowerCase();
-
-    return dataTestId.includes('send') ||
-           dataTestId.includes('submit') ||
-           ariaLabel.includes('send') ||
-           ariaLabel.includes('submit') ||
-           btnType === 'submit';
+    return Boolean(resolveSubmissionTarget(target));
   }
 
-  function findSendButton() {
+  function findSendButton(inputEl = null) {
+    if (inputEl && !isMainComposerElement(inputEl)) {
+      const editBtn = findInlineEditButtonForInput(inputEl);
+      if (editBtn) return editBtn;
+    }
+
     const hostname = window.location.hostname;
     if (hostname.includes('chatgpt.com') || hostname.includes('openai.com')) {
       return document.querySelector('button[data-testid="send-button"]') ||
@@ -288,38 +800,45 @@
    */
   async function fallbackLocalAnalyze(message, callback) {
     if (message.type === 'ANALYZE_PROMPT') {
-      const { promptText, destinationDomain = 'unknown' } = message.payload;
-      
-      const regexMatches = typeof runRegexChecks === 'function' ? runRegexChecks(promptText) : [];
-      let llmResult = { sensitive: false, category: null, confidence: 0, skipped: true };
-      if (typeof runLLMCheck === 'function') {
-        llmResult = await runLLMCheck(promptText);
-      }
+      try {
+        const { promptText, destinationDomain = 'unknown' } = message.payload;
 
-      const riskAnalysis = typeof calculateRiskScore === 'function' ? calculateRiskScore({
-        regexMatches, llmResult, userRole: 'engineering', destinationDomain
-      }) : { score: regexMatches.length > 0 ? 85 : 0 };
-
-      const policyResult = typeof evaluatePolicy === 'function' ? evaluatePolicy({
-        promptText, regexMatches, llmResult, riskAnalysis, customPolicyConfig: { blockThreshold: 75, redactThreshold: 45 }
-      }) : { action: regexMatches.length > 0 ? 'block' : 'allow', riskScore: riskAnalysis.score, reasons: [] };
-
-      const explanation = typeof generateExplanation === 'function' ? generateExplanation(policyResult) : 'Governance decision applied.';
-
-      // Privacy invariant: NEVER write extension audit or prompt data to the host website's IndexedDB during fallback.
-
-      callback({
-        success: true,
-        data: {
-          action: policyResult.action,
-          riskScore: policyResult.riskScore,
-          explanation: explanation,
-          reasons: policyResult.reasons || [],
-          regexMatches: regexMatches,
-          llmResult: llmResult,
-          redactedText: policyResult.redactedText
+        const regexMatches = typeof runRegexChecks === 'function' ? runRegexChecks(promptText) : [];
+        let llmResult = { sensitive: false, category: null, confidence: 0, skipped: true };
+        if (typeof runLLMCheck === 'function') {
+          llmResult = await runLLMCheck(promptText);
         }
-      });
+
+        const riskAnalysis = typeof calculateRiskScore === 'function' ? calculateRiskScore({
+          regexMatches, llmResult, userRole: 'engineering', destinationDomain
+        }) : { score: regexMatches.length > 0 ? 85 : 0 };
+
+        const policyResult = typeof evaluatePolicy === 'function' ? evaluatePolicy({
+          promptText, regexMatches, llmResult, riskAnalysis, customPolicyConfig: { blockThreshold: 75, redactThreshold: 45 }
+        }) : { action: regexMatches.length > 0 ? 'block' : 'allow', riskScore: riskAnalysis.score, reasons: [] };
+
+        const explanation = typeof generateExplanation === 'function' ? generateExplanation(policyResult) : 'Governance decision applied.';
+
+        // Privacy invariant: NEVER write extension audit or prompt data to the host website's IndexedDB during fallback.
+
+        callback({
+          success: true,
+          data: {
+            action: policyResult.action,
+            riskScore: policyResult.riskScore,
+            explanation: explanation,
+            reasons: policyResult.reasons || [],
+            regexMatches: regexMatches,
+            llmResult: llmResult,
+            redactedText: policyResult.redactedText
+          }
+        });
+      } catch (fallbackErr) {
+        callback({
+          success: false,
+          error: (fallbackErr && fallbackErr.message) ? fallbackErr.message : 'Local fallback inspection error.'
+        });
+      }
     } else if (message.type === 'ANALYZE_FILE' || message.type === 'ANALYZE_BATCH_FILES') {
       const payload = message.payload || {};
       const destinationDomain = payload.destinationDomain || 'unknown';
@@ -460,108 +979,300 @@
     document.addEventListener('paste', handleFilePaste, true);
   }
 
+  function stopEvent(event) {
+    if (!event) return;
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    if (typeof event.stopPropagation === 'function') event.stopPropagation();
+    if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+  }
+
+  function showInspectionFailureWarning(title, detail, focusEl = null) {
+    const msg = detail ? `${title}: ${detail}` : title;
+    console.error('[AI Governance]', msg);
+    showStatusChip(`⚠ ${title} — Submission blocked`);
+    setTimeout(removeStatusChip, 3500);
+    showGovernanceModal({
+      action: 'block',
+      riskScore: 100,
+      explanation: 'Security extraction or inspection encountered an error. To prevent uninspected data leakage, this submission was stopped.',
+      reasons: [msg],
+      dismissLabel: 'Close',
+      onDismiss: () => {
+        if (focusEl && typeof focusEl.focus === 'function') focusEl.focus();
+      }
+    });
+  }
+
+  function createFileSignature(files) {
+    if (!files || !files.length) return '';
+    return Array.from(files)
+      .map(f => `${f.name || ''}:${f.size || 0}:${f.type || ''}`)
+      .join('|');
+  }
+
+  /**
+   * Enforces that one-time prompt/edit/regenerate approvals are:
+   *  1. Strictly limited to scripted extension dispatches (event.isTrusted === false).
+   *  2. Scoped to the exact approved button/input and unchanged source text.
+   *  3. Immediately consumed so a second submission or user event is never bypassed.
+   */
+  function matchesApprovedPromptEvent(event, phase, extra = {}) {
+    if (!event || event.isTrusted !== false) return false;
+    if (!approvedPromptDispatch) return false;
+    if (Date.now() > approvedPromptDispatch.expiresAt) {
+      approvedPromptDispatch = null;
+      return false;
+    }
+
+    const token = approvedPromptDispatch;
+
+    if (phase === 'click') {
+      if (!token.allowClick) return false;
+      const clickedBtn = extra.button ||
+        (event.target && typeof event.target.closest === 'function' ? event.target.closest('button, [role="button"]') : null);
+      if (token.submitButton && clickedBtn !== token.submitButton) {
+        return false;
+      }
+
+      if (token.kind === 'regenerate') {
+        try {
+          const latest = extractRegenerateContext(token.submitButton);
+          if (!latest || latest.sourceText !== token.expectedText) {
+            approvedPromptDispatch = null;
+            return false;
+          }
+        } catch (_) {
+          approvedPromptDispatch = null;
+          return false;
+        }
+      } else if (token.inputEl) {
+        try {
+          if (getInputValue(token.inputEl) !== token.expectedText) {
+            approvedPromptDispatch = null;
+            return false;
+          }
+        } catch (_) {
+          approvedPromptDispatch = null;
+          return false;
+        }
+      }
+
+      token.allowClick = false;
+      if (!token.allowSubmit && !token.allowEnter) {
+        approvedPromptDispatch = null;
+      }
+      return true;
+    }
+
+    if (phase === 'submit') {
+      if (!token.allowSubmit || token.kind === 'regenerate') return false;
+      if (token.inputEl && event.target && typeof event.target.contains === 'function' && !event.target.contains(token.inputEl)) {
+        return false;
+      }
+      if (token.inputEl) {
+        try {
+          if (getInputValue(token.inputEl) !== token.expectedText) {
+            approvedPromptDispatch = null;
+            return false;
+          }
+        } catch (_) {
+          approvedPromptDispatch = null;
+          return false;
+        }
+      }
+      approvedPromptDispatch = null;
+      return true;
+    }
+
+    if (phase === 'keydown') {
+      if (!token.allowEnter || token.kind === 'regenerate') return false;
+      if (token.inputEl && event.target !== token.inputEl && !(token.inputEl.contains && token.inputEl.contains(event.target))) {
+        return false;
+      }
+      if (token.inputEl) {
+        try {
+          if (getInputValue(token.inputEl) !== token.expectedText) {
+            approvedPromptDispatch = null;
+            return false;
+          }
+        } catch (_) {
+          approvedPromptDispatch = null;
+          return false;
+        }
+      }
+      token.allowEnter = false;
+      if (!token.allowClick && !token.allowSubmit) {
+        approvedPromptDispatch = null;
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  function findChatInputInsideForm(formEl) {
+    if (!formEl || isExcludedControlContainer(formEl)) return null;
+    if (typeof formEl.querySelectorAll !== 'function') return null;
+
+    const formInputs = Array.from(formEl.querySelectorAll('input, select')).filter(inp => {
+      const t = ((inp.getAttribute && inp.getAttribute('type')) || inp.type || 'text').toLowerCase();
+      return t !== 'hidden' && t !== 'file';
+    });
+    if (formInputs.length > 0) return null;
+
+    const editables = Array.from(formEl.querySelectorAll('textarea, [contenteditable="true"]')).filter(el => {
+      return isEditableElement(el) && !isExcludedControlContainer(el);
+    });
+    if (editables.length === 0) return null;
+
+    if (document.activeElement && editables.includes(document.activeElement)) {
+      return document.activeElement;
+    }
+    return editables.find(el => isMainComposerElement(el)) || editables[0];
+  }
+
   function handleKeyDown(event) {
     if (event.key === 'Enter' && !event.shiftKey) {
       if (isScanningActive) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
+        stopEvent(event);
         showStatusChip('Please wait: File security inspection in progress...');
         return;
       }
 
-      if (!isBypassingInterception) {
+      if (matchesApprovedPromptEvent(event, 'keydown')) {
+        return;
+      }
+
+      try {
         let inputEl = findPromptInput();
-        const isTargetEditable = event.target === inputEl || 
-                                 (inputEl && inputEl.contains(event.target)) ||
-                                 event.target.tagName === 'TEXTAREA' || 
-                                 event.target.isContentEditable ||
-                                 Boolean(event.target.closest('#prompt-textarea'));
+        const isTargetEditable = event.target && (
+          event.target === inputEl ||
+          (inputEl && inputEl.contains && inputEl.contains(event.target)) ||
+          (isEditableElement(event.target) && !isExcludedControlContainer(event.target)) ||
+          Boolean(typeof event.target.closest === 'function' && event.target.closest('#prompt-textarea'))
+        );
 
         if (isTargetEditable) {
-          if (!inputEl || !inputEl.contains(event.target)) {
-            inputEl = event.target.closest('#prompt-textarea') || event.target;
+          if (!inputEl || (inputEl.contains && !inputEl.contains(event.target) && event.target !== inputEl)) {
+            inputEl = (typeof event.target.closest === 'function' && event.target.closest('#prompt-textarea')) || event.target;
           }
+          if (isExcludedControlContainer(inputEl)) return;
+
+          const editSubmitBtn = findInlineEditButtonForInput(inputEl);
+          const submitKind = editSubmitBtn ? 'edit' : 'prompt';
           const text = getInputValue(inputEl);
           if (text.trim().length > 0) {
-            event.preventDefault();
-            event.stopPropagation();
-            event.stopImmediatePropagation();
-            processPromptSubmission(text, inputEl);
+            stopEvent(event);
+            processPromptSubmission(text, inputEl, {
+              kind: submitKind,
+              submitButton: editSubmitBtn || null
+            });
           }
         }
+      } catch (err) {
+        stopEvent(event);
+        showInspectionFailureWarning('Prompt extraction error', err?.message || String(err));
       }
     }
   }
 
   /**
-   * Pre-emptively halts pointerdown/mousedown on the send button so host apps (ChatGPT, Claude)
+   * Pre-emptively halts pointerdown/mousedown on send/edit/regenerate buttons so host apps (ChatGPT, Claude)
    * cannot start or dispatch prompt requests before click interception evaluates governance.
    */
   function handleSendButtonPrePointer(event) {
-    if (isBypassingInterception) return;
+    try {
+      const submissionTarget = resolveSubmissionTarget(event.target);
+      const regenTarget = submissionTarget ? null : resolveRegenerateTarget(event.target);
+      if (!submissionTarget && !regenTarget) return;
 
-    if (isSendButtonElement(event.target)) {
       if (isScanningActive) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
+        stopEvent(event);
         showStatusChip('Please wait: File security inspection in progress...');
         return;
       }
 
-      // Stop pointerdown/mousedown from triggering early network dispatch in React/Tailwind/Radix
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
+      // Note: Real user clicks (isTrusted === true) and even scripted pointer events are always halted here;
+      // the extension's own approved dispatch uses button.click() directly without pointerdown.
+      stopEvent(event);
+    } catch (err) {
+      stopEvent(event);
+      showInspectionFailureWarning('Submission control error', err?.message || String(err));
     }
   }
 
   function handleClick(event) {
-    if (isBypassingInterception) return;
+    try {
+      const submissionTarget = resolveSubmissionTarget(event.target);
+      const regenTarget = submissionTarget ? null : resolveRegenerateTarget(event.target);
+      if (!submissionTarget && !regenTarget) return;
 
-    if (isSendButtonElement(event.target)) {
       if (isScanningActive) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
+        stopEvent(event);
         showStatusChip('Please wait: File security inspection in progress...');
         return;
       }
 
-      const inputEl = findPromptInput();
-      if (inputEl) {
+      const targetBtn = submissionTarget ? submissionTarget.submitButton : regenTarget.button;
+      if (matchesApprovedPromptEvent(event, 'click', { button: targetBtn })) {
+        return;
+      }
+
+      if (submissionTarget) {
+        const { inputEl, submitButton, kind } = submissionTarget;
         const text = getInputValue(inputEl);
         if (text.trim().length > 0) {
-          event.preventDefault();
-          event.stopPropagation();
-          event.stopImmediatePropagation();
-          processPromptSubmission(text, inputEl);
+          stopEvent(event);
+          processPromptSubmission(text, inputEl, { kind, submitButton });
         }
+        return;
       }
+
+      if (regenTarget) {
+        stopEvent(event);
+        const regenCtx = extractRegenerateContext(regenTarget.button);
+        if (!regenCtx || !regenCtx.userTurnNode || (!regenCtx.sourceText && !regenCtx.hasUnreadableAttachment)) {
+          showInspectionFailureWarning(
+            'Unable to verify earlier prompt for Regenerate',
+            'Could not read the source prompt text from this conversation turn.'
+          );
+          return;
+        }
+        processRegenerateSubmission(regenCtx);
+      }
+    } catch (err) {
+      stopEvent(event);
+      showInspectionFailureWarning('Prompt extraction error', err?.message || String(err));
     }
   }
 
   function handleFormSubmit(event) {
-    if (isBypassingInterception) return;
-
-    if (isScanningActive) {
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      showStatusChip('Please wait: File security inspection in progress...');
-      return;
-    }
-
-    const inputEl = findPromptInput();
-    if (inputEl) {
-      const text = getInputValue(inputEl);
-      if (text.trim().length > 0) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        processPromptSubmission(text, inputEl);
+    try {
+      if (isScanningActive) {
+        stopEvent(event);
+        showStatusChip('Please wait: File security inspection in progress...');
+        return;
       }
+
+      if (matchesApprovedPromptEvent(event, 'submit')) {
+        return;
+      }
+
+      const inputEl = findChatInputInsideForm(event.target);
+      if (inputEl) {
+        const text = getInputValue(inputEl);
+        if (text.trim().length > 0) {
+          stopEvent(event);
+          const editBtn = findInlineEditButtonForInput(inputEl);
+          processPromptSubmission(text, inputEl, {
+            kind: editBtn ? 'edit' : 'prompt',
+            submitButton: editBtn || null
+          });
+        }
+      }
+    } catch (err) {
+      stopEvent(event);
+      showInspectionFailureWarning('Form extraction error', err?.message || String(err));
     }
   }
 
@@ -630,63 +1341,95 @@
     return [];
   }
 
+  function matchesApprovedFileDispatch(event, eventType, files, target) {
+    if (!event || event.isTrusted !== false) return false;
+    const token = approvedFileDispatch;
+    if (!token || Date.now() > token.expiresAt) {
+      approvedFileDispatch = null;
+      return false;
+    }
+    if (token.eventType !== eventType) return false;
+    if (files && createFileSignature(files) !== token.fileSignature) return false;
+    if (eventType === 'change' && token.fileInput && target !== token.fileInput && target !== token.targetElement) {
+      return false;
+    }
+    return true;
+  }
+
   function handleFileInputChange(event) {
-    if (isBypassingInterception) return;
-
-    const target = event.target;
-    if (target && target.tagName === 'INPUT' && target.type === 'file' && target.files && target.files.length > 0) {
-      lastInteractedFileInput = target;
-      const files = Array.from(target.files).filter(f => {
-        const isDirMarker = (!f.name || !f.name.includes('.')) && (f.size === 0 || f.name.toLowerCase() === 'downloads');
-        return !isDirMarker;
-      });
-      if (files.length > 0) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-
-        processFileGovernance(files, target, 'change');
+    try {
+      const target = event.target;
+      if (target && target.tagName === 'INPUT' && target.type === 'file' && target.files && target.files.length > 0) {
+        lastInteractedFileInput = target;
+        const files = Array.from(target.files).filter(f => {
+          const isDirMarker = (!f.name || !f.name.includes('.')) && (f.size === 0 || f.name.toLowerCase() === 'downloads');
+          return !isDirMarker;
+        });
+        if (matchesApprovedFileDispatch(event, 'change', files, target)) {
+          approvedFileDispatch = null;
+          return;
+        }
+        if (files.length > 0) {
+          stopEvent(event);
+          processFileGovernance(files, target, 'change');
+        }
       }
+    } catch (err) {
+      stopEvent(event);
+      showInspectionFailureWarning('File extraction error', err?.message || String(err));
     }
   }
 
   function handleDragOver(event) {
-    if (isBypassingInterception) return;
     if (event.dataTransfer && event.dataTransfer.types && event.dataTransfer.types.includes('Files')) {
       // Allow drag visually
     }
   }
 
   async function handleFileDrop(event) {
-    if (isBypassingInterception) return;
+    try {
+      // Snapshot approval synchronously BEFORE any await, strictly requiring scripted event.isTrusted === false
+      const syncApproval = (event && event.isTrusted === false && approvedFileDispatch &&
+        approvedFileDispatch.eventType === 'drop' && Date.now() <= approvedFileDispatch.expiresAt)
+        ? { ...approvedFileDispatch }
+        : null;
 
-    if (event.dataTransfer) {
-      const files = await resolveTransferFiles(event.dataTransfer);
-      if (files.length > 0) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-
-        processFileGovernance(files, event.target, 'drop');
+      if (event.dataTransfer) {
+        const files = await resolveTransferFiles(event.dataTransfer);
+        if (syncApproval && createFileSignature(files) === syncApproval.fileSignature) {
+          approvedFileDispatch = null;
+          return;
+        }
+        if (files.length > 0) {
+          stopEvent(event);
+          processFileGovernance(files, event.target, 'drop');
+        }
       }
+    } catch (err) {
+      stopEvent(event);
+      showInspectionFailureWarning('Dropped file extraction error', err?.message || String(err));
     }
   }
 
   function handleFilePaste(event) {
-    if (isBypassingInterception) return;
-
-    if (event.clipboardData && event.clipboardData.files && event.clipboardData.files.length > 0) {
-      const files = Array.from(event.clipboardData.files).filter(f => {
-        const isDirMarker = (!f.name || !f.name.includes('.')) && (f.size === 0 || f.name.toLowerCase() === 'downloads');
-        return !isDirMarker;
-      });
-      if (files.length > 0) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-
-        processFileGovernance(files, event.target, 'paste');
+    try {
+      if (event.clipboardData && event.clipboardData.files && event.clipboardData.files.length > 0) {
+        const files = Array.from(event.clipboardData.files).filter(f => {
+          const isDirMarker = (!f.name || !f.name.includes('.')) && (f.size === 0 || f.name.toLowerCase() === 'downloads');
+          return !isDirMarker;
+        });
+        if (matchesApprovedFileDispatch(event, 'paste', files, event.target)) {
+          approvedFileDispatch = null;
+          return;
+        }
+        if (files.length > 0) {
+          stopEvent(event);
+          processFileGovernance(files, event.target, 'paste');
+        }
       }
+    } catch (err) {
+      stopEvent(event);
+      showInspectionFailureWarning('Pasted file extraction error', err?.message || String(err));
     }
   }
 
@@ -921,19 +1664,28 @@
       } else {
         showStatusChip(`Scanning File ${i + 1} of ${files.length}: ${file.name}...`);
         let extractedData = null;
-        if (typeof extractTextFromFile === 'function') {
-          extractedData = await extractTextFromFile(file);
-        } else {
-          extractedData = {
-            fileName: file.name,
-            fileType: file.name.split('.').pop(),
-            fileSize: file.size,
-            text: '',
-            pages: [],
-            chunks: [],
-            unscannable: true,
-            reason: 'Extraction module unavailable.'
-          };
+        try {
+          if (typeof extractTextFromFile === 'function') {
+            extractedData = await extractTextFromFile(file);
+          } else {
+            extractedData = {
+              fileName: file.name,
+              fileType: file.name.split('.').pop(),
+              fileSize: file.size,
+              text: '',
+              pages: [],
+              chunks: [],
+              unscannable: true,
+              reason: 'Extraction module unavailable.'
+            };
+          }
+        } catch (extractErr) {
+          unlockScanningState();
+          showInspectionFailureWarning(
+            `Error extracting text from '${file.name}'`,
+            extractErr?.message || String(extractErr)
+          );
+          return;
         }
         extractedFilesData.push({ file, extractedData });
       }
@@ -1229,7 +1981,14 @@
    * full DragEvent lifecycle, and ClipboardEvent pasting.
    */
   function dispatchOriginalFileAttach(files, targetElement, eventType = 'change') {
-    isBypassingInterception = true;
+    const fileInput = findSingleBestFileInput(targetElement, files);
+    approvedFileDispatch = {
+      eventType,
+      targetElement,
+      fileInput,
+      fileSignature: createFileSignature(files),
+      expiresAt: Date.now() + 250
+    };
 
     try {
       // 1. Build a native DataTransfer populated with the allowed files
@@ -1242,9 +2001,6 @@
           }
         } catch (_) {}
       }
-
-      // 2. Resolve the single appropriate file input
-      const fileInput = findSingleBestFileInput(targetElement, files);
 
       if (eventType === 'paste' && dataTransfer) {
         // Paste event path
@@ -1289,117 +2045,272 @@
       }
     } catch (err) {
       console.warn('[AI Governance] Non-critical warning during file attach re-dispatch:', err);
+    } finally {
+      approvedFileDispatch = null;
     }
-
-    setTimeout(() => {
-      isBypassingInterception = false;
-    }, 1200);
   }
 
   /**
-   * Prompts user for text pre-flight processing with deduplication check.
+   * Prompts user for text pre-flight processing with strictly in-flight deduplication.
    */
-  function processPromptSubmission(promptText, inputEl) {
+  function processPromptSubmission(promptText, inputEl, options = {}) {
+    const { kind = 'prompt', submitButton = null } = options || {};
     const now = Date.now();
-    // Deduplication check: ignore duplicate evaluation within 1500ms for exact same text
-    if (promptText === lastProcessedPrompt && (now - lastProcessedTime) < 1500) {
-      console.log('[AI Governance] Skipping duplicate evaluation request within 1500ms window.');
+    const requestKey = `${kind}:${promptText}`;
+    if (activePromptInspectionKey === requestKey && (now - activePromptInspectionAt) < 1500) {
+      console.log('[AI Governance] Skipping duplicate in-flight evaluation request.');
       return;
     }
-    lastProcessedPrompt = promptText;
-    lastProcessedTime = now;
+    activePromptInspectionKey = requestKey;
+    activePromptInspectionAt = now;
 
-    safeSendMessage(
-      {
-        type: 'ANALYZE_PROMPT',
-        payload: {
-          promptText: promptText,
-          destinationDomain: window.location.hostname
+    const clearInFlight = () => {
+      if (activePromptInspectionKey === requestKey) {
+        activePromptInspectionKey = '';
+      }
+    };
+
+    try {
+      safeSendMessage(
+        {
+          type: 'ANALYZE_PROMPT',
+          payload: {
+            promptText: promptText,
+            destinationDomain: window.location.hostname
+          }
+        },
+        (response) => {
+          clearInFlight();
+          try {
+            if (!response || !response.success || !response.data) {
+              showInspectionFailureWarning(
+                'Security inspection failed',
+                response?.error || 'Prompt inspection returned an invalid response.',
+                inputEl
+              );
+              return;
+            }
+
+            const data = response.data;
+
+            const handleSyntheticReplace = () => {
+              try {
+                const anonResult = (typeof generateSyntheticReplacement === 'function')
+                  ? generateSyntheticReplacement(promptText, data.regexMatches || [], data.llmResult || {})
+                  : null;
+                const syntheticText = (anonResult && anonResult.syntheticText)
+                  ? anonResult.syntheticText
+                  : redactSensitiveText(promptText, data.regexMatches);
+                const replacedCount = anonResult ? anonResult.replacementsCount : (data.regexMatches || []).length;
+
+                const activeInput = (inputEl && document.contains(inputEl)) ? inputEl : findPromptInput();
+                setInputValue(activeInput, syntheticText);
+
+                showStatusChip(`✓ Synthetic dummy tokens applied (${replacedCount || 1} replaced) — Sending...`);
+                setTimeout(removeStatusChip, 2400);
+
+                safeSendMessage({
+                  type: 'LOG_CONVERSATION_TURN',
+                  payload: {
+                    sessionId: getActiveSessionId(),
+                    destinationDomain: window.location.hostname,
+                    direction: 'outbound',
+                    inboundElicitation: false,
+                    decision: 'synthetic_replace',
+                    outboundAction: 'synthetic_replace',
+                    categories: Array.from(new Set((data.regexMatches || []).map(m => m.category).filter(Boolean))),
+                    maskedValues: ['[REDACTED_SYNTHETIC_REPLACE]']
+                  }
+                }, () => {});
+
+                setTimeout(() => {
+                  dispatchOriginalSubmission(activeInput, {
+                    kind,
+                    submitButton,
+                    expectedText: syntheticText
+                  });
+                }, 150);
+              } catch (replaceErr) {
+                showInspectionFailureWarning('Synthetic replacement error', replaceErr?.message || String(replaceErr), inputEl);
+              }
+            };
+
+            if (data.action === 'block') {
+              showGovernanceModal({
+                action: 'block',
+                riskScore: data.riskScore,
+                explanation: data.explanation,
+                reasons: data.reasons,
+                regexMatches: data.regexMatches,
+                onReplaceWithSynthetic: handleSyntheticReplace,
+                onDismiss: () => {
+                  if (inputEl && typeof inputEl.focus === 'function') inputEl.focus();
+                }
+              });
+            } else if (data.action === 'redact') {
+              showGovernanceModal({
+                action: 'redact',
+                riskScore: data.riskScore,
+                explanation: data.explanation,
+                reasons: data.reasons,
+                regexMatches: data.regexMatches,
+                onReplaceWithSynthetic: handleSyntheticReplace,
+                onRedactAndResend: () => {
+                  try {
+                    const textToSubmit = data.redactedText || redactSensitiveText(promptText, data.regexMatches);
+                    const activeInput = (inputEl && document.contains(inputEl)) ? inputEl : findPromptInput();
+                    setInputValue(activeInput, textToSubmit);
+                    // Allow React 18 / Lexical 120ms to process state reconciliation and update composer state
+                    setTimeout(() => {
+                      dispatchOriginalSubmission(activeInput, {
+                        kind,
+                        submitButton,
+                        expectedText: textToSubmit
+                      });
+                    }, 120);
+                  } catch (redactErr) {
+                    showInspectionFailureWarning('Redaction error', redactErr?.message || String(redactErr), inputEl);
+                  }
+                },
+                onDismiss: () => {
+                  if (inputEl && typeof inputEl.focus === 'function') inputEl.focus();
+                }
+              });
+            } else {
+              // Action = 'allow'
+              dispatchOriginalSubmission(inputEl, {
+                kind,
+                submitButton,
+                expectedText: promptText
+              });
+            }
+          } catch (cbErr) {
+            showInspectionFailureWarning('Governance handling error', cbErr?.message || String(cbErr), inputEl);
+          }
         }
-      },
-      (response) => {
-        if (!response || !response.success) {
-          console.error('[AI Governance] Error processing prompt:', response?.error);
-          dispatchOriginalSubmission(inputEl);
+      );
+    } catch (sendErr) {
+      clearInFlight();
+      showInspectionFailureWarning('Inspection dispatch error', sendErr?.message || String(sendErr), inputEl);
+    }
+  }
+
+  /**
+   * Rechecks that the earlier turn's text is still unchanged before arming and firing Regenerate.
+   */
+  function recheckAndDispatchRegenerate(regenCtx) {
+    try {
+      const latestCtx = extractRegenerateContext(regenCtx.button);
+      if (!latestCtx || latestCtx.sourceText !== regenCtx.sourceText) {
+        if (latestCtx && latestCtx.sourceText) {
+          // Source text changed while modal/inspection was open: refuse stale approval and re-inspect new text
+          showStatusChip('⚠ Source prompt changed — re-inspecting before Regenerate');
+          setTimeout(removeStatusChip, 2500);
+          processRegenerateSubmission(latestCtx);
           return;
         }
-
-        const data = response.data;
-
-        const handleSyntheticReplace = () => {
-          const anonResult = (typeof generateSyntheticReplacement === 'function')
-            ? generateSyntheticReplacement(promptText, data.regexMatches || [], data.llmResult || {})
-            : null;
-          const syntheticText = (anonResult && anonResult.syntheticText)
-            ? anonResult.syntheticText
-            : redactSensitiveText(promptText, data.regexMatches);
-          const replacedCount = anonResult ? anonResult.replacementsCount : (data.regexMatches || []).length;
-
-          const activeInput = (inputEl && document.contains(inputEl)) ? inputEl : findPromptInput();
-          setInputValue(activeInput, syntheticText);
-
-          showStatusChip(`✓ Synthetic dummy tokens applied (${replacedCount || 1} replaced) — Sending...`);
-          setTimeout(removeStatusChip, 2400);
-
-          safeSendMessage({
-            type: 'LOG_CONVERSATION_TURN',
-            payload: {
-              sessionId: getActiveSessionId(),
-              destinationDomain: window.location.hostname,
-              direction: 'outbound',
-              inboundElicitation: false,
-              decision: 'synthetic_replace',
-              outboundAction: 'synthetic_replace',
-              categories: Array.from(new Set((data.regexMatches || []).map(m => m.category).filter(Boolean))),
-              maskedValues: ['[REDACTED_SYNTHETIC_REPLACE]']
-            }
-          }, () => {});
-
-          setTimeout(() => {
-            dispatchOriginalSubmission(activeInput);
-          }, 150);
-        };
-
-        if (data.action === 'block') {
-          showGovernanceModal({
-            action: 'block',
-            riskScore: data.riskScore,
-            explanation: data.explanation,
-            reasons: data.reasons,
-            regexMatches: data.regexMatches,
-            onReplaceWithSynthetic: handleSyntheticReplace,
-            onDismiss: () => {
-              // Simply focus input area for user to edit. Do NOT submit.
-              if (inputEl && typeof inputEl.focus === 'function') inputEl.focus();
-            }
-          });
-        } else if (data.action === 'redact') {
-          showGovernanceModal({
-            action: 'redact',
-            riskScore: data.riskScore,
-            explanation: data.explanation,
-            reasons: data.reasons,
-            regexMatches: data.regexMatches,
-            onReplaceWithSynthetic: handleSyntheticReplace,
-            onRedactAndResend: () => {
-              const textToSubmit = data.redactedText || redactSensitiveText(promptText, data.regexMatches);
-              setInputValue(inputEl, textToSubmit);
-              // Allow React 18 / Lexical 120ms to process state reconciliation and update composer state
-              setTimeout(() => {
-                dispatchOriginalSubmission(inputEl);
-              }, 120);
-            },
-            onDismiss: () => {
-              // Simply focus input area for user to edit manually. Do NOT submit.
-              if (inputEl && typeof inputEl.focus === 'function') inputEl.focus();
-            }
-          });
-        } else {
-          // Action = 'allow'
-          dispatchOriginalSubmission(inputEl);
-        }
+        showInspectionFailureWarning(
+          'Regenerate aborted',
+          'The earlier user prompt changed or could no longer be read before approval dispatch.'
+        );
+        return;
       }
-    );
+
+      dispatchOriginalSubmission(null, {
+        kind: 'regenerate',
+        submitButton: regenCtx.button,
+        expectedText: latestCtx.sourceText,
+        userTurnNode: latestCtx.userTurnNode
+      });
+    } catch (err) {
+      showInspectionFailureWarning('Regenerate recheck error', err?.message || String(err));
+    }
+  }
+
+  function processRegenerateSubmission(regenCtx) {
+    const promptText = regenCtx.sourceText || '';
+    const attachNote = regenCtx.hasUnreadableAttachment
+      ? `Earlier turn contains unreadable attachment(s): ${regenCtx.attachmentLabels.join(', ')}. Attachment contents cannot be re-verified from page DOM.`
+      : '';
+
+    const handleConfirmedAttachmentRegen = () => {
+      recheckAndDispatchRegenerate(regenCtx);
+    };
+
+    if (!promptText && regenCtx.hasUnreadableAttachment) {
+      showGovernanceModal({
+        action: 'redact',
+        riskScore: 60,
+        explanation: `${attachNote} Please confirm you want to regenerate this turn.`,
+        reasons: ['Unreadable earlier turn attachment cannot be automatically screened before Regenerate.'],
+        confirmLabel: 'Confirm & Regenerate',
+        dismissLabel: 'Cancel Regenerate',
+        onConfirmProceed: handleConfirmedAttachmentRegen,
+        onDismiss: () => {}
+      });
+      return;
+    }
+
+    try {
+      safeSendMessage(
+        {
+          type: 'ANALYZE_PROMPT',
+          payload: {
+            promptText,
+            destinationDomain: window.location.hostname
+          }
+        },
+        (response) => {
+          try {
+            if (!response || !response.success || !response.data) {
+              showInspectionFailureWarning(
+                'Regenerate inspection failed',
+                response?.error || 'Could not inspect earlier turn text before regenerating.'
+              );
+              return;
+            }
+
+            const data = response.data;
+            if (data.action === 'block' || data.action === 'redact') {
+              const reasons = Array.isArray(data.reasons) ? [...data.reasons] : [];
+              if (regenCtx.hasUnreadableAttachment) {
+                reasons.push(attachNote);
+              }
+              showGovernanceModal({
+                action: 'block',
+                riskScore: data.riskScore,
+                explanation: `${data.explanation} Regenerate was blocked so flagged content from the earlier turn is not resent unchecked. Edit the original message to sanitize it first.`,
+                reasons,
+                regexMatches: data.regexMatches,
+                dismissLabel: 'Cancel Regenerate',
+                onDismiss: () => {}
+              });
+              return;
+            }
+
+            if (regenCtx.hasUnreadableAttachment) {
+              showGovernanceModal({
+                action: 'redact',
+                riskScore: Math.max(data.riskScore || 0, 55),
+                explanation: `${attachNote} The turn text passed screening, but attached content cannot be re-checked before Regenerate. Confirm to proceed.`,
+                reasons: [attachNote],
+                confirmLabel: 'Confirm & Regenerate',
+                dismissLabel: 'Cancel Regenerate',
+                onConfirmProceed: handleConfirmedAttachmentRegen,
+                onDismiss: () => {}
+              });
+              return;
+            }
+
+            recheckAndDispatchRegenerate(regenCtx);
+          } catch (cbErr) {
+            showInspectionFailureWarning('Regenerate inspection error', cbErr?.message || String(cbErr));
+          }
+        }
+      );
+    } catch (err) {
+      showInspectionFailureWarning('Regenerate dispatch error', err?.message || String(err));
+    }
   }
 
   function redactSensitiveText(text, regexMatches = []) {
@@ -1413,33 +2324,106 @@
     return result;
   }
 
-  function dispatchOriginalSubmission(inputEl) {
-    isBypassingInterception = true;
+  function dispatchOriginalSubmission(inputEl, options = {}) {
+    const {
+      kind = 'prompt',
+      submitButton = null,
+      expectedText = (kind === 'regenerate' ? '' : getInputValue(inputEl)),
+      userTurnNode = null
+    } = options || {};
 
-    const triggerSend = () => {
-      const sendBtn = findSendButton();
-      if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
-        sendBtn.click();
-        return true;
+    const resolveButton = () => {
+      if (submitButton && document.contains(submitButton)) {
+        return submitButton;
       }
-      return false;
+      if (kind === 'regenerate') return null;
+      return findSendButton(inputEl);
     };
 
-    if (!triggerSend()) {
+    const triggerButtonClick = () => {
+      const btn = resolveButton();
+      if (!btn || btn.disabled || (btn.getAttribute && btn.getAttribute('aria-disabled') === 'true')) {
+        return false;
+      }
+
+      if (kind === 'regenerate') {
+        try {
+          const latest = extractRegenerateContext(btn);
+          if (!latest || latest.sourceText !== expectedText) {
+            return false;
+          }
+        } catch (_) {
+          return false;
+        }
+      } else if (inputEl && getInputValue(inputEl) !== expectedText) {
+        return false;
+      }
+
+      approvedPromptDispatch = {
+        kind,
+        inputEl: inputEl || null,
+        submitButton: btn,
+        expectedText,
+        userTurnNode: userTurnNode || null,
+        allowClick: true,
+        allowSubmit: kind !== 'regenerate',
+        allowEnter: false,
+        expiresAt: Date.now() + 250
+      };
+
+      try {
+        btn.click();
+      } finally {
+        if (approvedPromptDispatch) {
+          approvedPromptDispatch.allowClick = false;
+        }
+        setTimeout(() => {
+          approvedPromptDispatch = null;
+        }, 0);
+      }
+      return true;
+    };
+
+    const triggerEnterKey = () => {
+      if (!inputEl || kind === 'regenerate') return false;
+      if (getInputValue(inputEl) !== expectedText) return false;
+
+      approvedPromptDispatch = {
+        kind,
+        inputEl,
+        submitButton: resolveButton(),
+        expectedText,
+        userTurnNode: null,
+        allowClick: false,
+        allowSubmit: true,
+        allowEnter: true,
+        expiresAt: Date.now() + 250
+      };
+
+      try {
+        const enterEvent = new KeyboardEvent('keydown', {
+          key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+          bubbles: true, cancelable: true
+        });
+        inputEl.dispatchEvent(enterEvent);
+      } finally {
+        if (approvedPromptDispatch) {
+          approvedPromptDispatch.allowEnter = false;
+        }
+        setTimeout(() => {
+          approvedPromptDispatch = null;
+        }, 0);
+      }
+      return true;
+    };
+
+    if (!triggerButtonClick() && kind !== 'regenerate') {
       setTimeout(() => {
-        if (!triggerSend() && inputEl) {
-          const enterEvent = new KeyboardEvent('keydown', {
-            key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
-            bubbles: true, cancelable: true
-          });
-          inputEl.dispatchEvent(enterEvent);
+        if (!triggerButtonClick()) {
+          triggerEnterKey();
         }
       }, 100);
     }
-
-    setTimeout(() => {
-      isBypassingInterception = false;
-    }, 1200);
   }
 
   // ==========================================
@@ -1467,7 +2451,7 @@
     if (existing) existing.remove();
   }
 
-  function showGovernanceModal({ action, fileName, riskScore, explanation, reasons, regexMatches, onRedactAndResend, onReplaceWithSynthetic, onDismiss }) {
+  function showGovernanceModal({ action, fileName, riskScore, explanation, reasons, regexMatches, onRedactAndResend, onReplaceWithSynthetic, confirmLabel, onConfirmProceed, dismissLabel, onDismiss }) {
     const existing = document.getElementById('ai-gov-modal-root');
     if (existing) existing.remove();
 
@@ -1491,13 +2475,13 @@
 
     // Dynamic button labels based on action type
     let primaryButtonText = 'Remove Flagged Data & Send';
-    let secondaryButtonText = 'Understand & Edit Prompt';
+    let secondaryButtonText = dismissLabel || 'Understand & Edit Prompt';
     const isImageAttachment = fileName && /\.(png|jpe?g|webp)$/i.test(fileName);
 
-    if (fileName) {
+    if (fileName && !dismissLabel) {
       primaryButtonText = isImageAttachment ? 'Blackout Sensitive Data & Upload' : 'Proceed with Upload';
       secondaryButtonText = isBlock ? 'Understand & Cancel Attachment' : 'Cancel Attachment';
-    } else if (!isBlock) {
+    } else if (!isBlock && !dismissLabel) {
       secondaryButtonText = 'Keep & Edit Manually';
     }
 
@@ -1540,7 +2524,10 @@
           ${!isBlock && onRedactAndResend ? `
             <button id="ai-gov-btn-redact" class="ai-gov-btn ai-gov-btn-primary">${primaryButtonText}</button>
           ` : ''}
-          <button id="ai-gov-btn-close" class="ai-gov-btn ai-gov-btn-secondary">${secondaryButtonText}</button>
+          ${onConfirmProceed ? `
+            <button id="ai-gov-btn-confirm" class="ai-gov-btn ai-gov-btn-primary">${escapeHtml(confirmLabel || 'Confirm & Proceed')}</button>
+          ` : ''}
+          <button id="ai-gov-btn-close" class="ai-gov-btn ai-gov-btn-secondary">${escapeHtml(secondaryButtonText)}</button>
         </div>
       </div>
     `;
@@ -1565,6 +2552,14 @@
       redactBtn.addEventListener('click', () => {
         overlay.remove();
         onRedactAndResend();
+      });
+    }
+
+    const confirmBtn = document.getElementById('ai-gov-btn-confirm');
+    if (confirmBtn && onConfirmProceed) {
+      confirmBtn.addEventListener('click', () => {
+        overlay.remove();
+        onConfirmProceed();
       });
     }
   }

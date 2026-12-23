@@ -15,6 +15,7 @@ const { runAllFileGovernanceTests } = require('./test-file-governance.js');
 const { testEmbeddedSecretSignalPreservation } = require('./test-signal-dilution.js');
 const { runAllBidirectionalTests } = require('./test-bidirectional.js');
 const { runStoragePrivacyTests } = require('./test-storage-privacy.js');
+const { runInterceptionBypassTests } = require('./test-interception-bypasses.js');
 
 function testNationalIdBoundaryRegression() {
   console.log('\n--- Running National ID Greedy-Slicing Boundary Regression Tests ---');
@@ -63,6 +64,7 @@ async function main() {
     await runAllFileGovernanceTests();
     await runAllBidirectionalTests();
     await runStoragePrivacyTests();
+    await runInterceptionBypassTests();
 
     console.log('===============================================================');
     console.log('  SUCCESS: ALL UNIT TESTS PASSED (0 FAILURES, 100% SUCCESS)    ');
